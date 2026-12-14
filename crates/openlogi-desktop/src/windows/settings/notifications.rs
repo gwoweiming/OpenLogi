@@ -122,33 +122,23 @@ pub(super) fn page() -> SettingPage {
             )
             .description(tr!("alerts.quiet")),
         );
+    let source = source.item(
+        SettingItem::new(
+            tr!("alerts.pointer_path"),
+            SettingField::render(|_, _, cx| {
+                let count = AppState::try_read(cx).map_or(0, AppState::notification_override_count);
+                tr!("alerts.override_count", count = count)
+            }),
+        )
+        .description(tr!("alerts.pointer_hint")),
+    );
     let apps = SettingGroup::new()
         .title(tr!("alerts.allowed"))
         .description(tr!("alerts.explicit"))
-        .item(feedback(
-            tr!("alerts.browser"),
-            |r| r.browser,
-            |r, v| r.browser = v,
-        ))
         .item(
             text(tr!("alerts.browser_keywords"), |r| &mut r.browser_keywords)
                 .description(tr!("alerts.filter_hint")),
         )
-        .item(feedback(
-            tr!("alerts.wecom_direct"),
-            |r| r.wecom_direct,
-            |r, v| r.wecom_direct = v,
-        ))
-        .item(feedback(
-            tr!("alerts.wecom_mention"),
-            |r| r.wecom_mention,
-            |r, v| r.wecom_mention = v,
-        ))
-        .item(feedback(
-            tr!("alerts.wecom_all"),
-            |r| r.wecom_all,
-            |r, v| r.wecom_all = v,
-        ))
         .item(feedback(
             tr!("alerts.wechat"),
             |r| r.wechat,

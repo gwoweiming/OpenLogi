@@ -420,6 +420,9 @@ pub struct DeviceConfig {
     /// leave the device's haptics alone".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub haptics: Option<HapticSettings>,
+    /// Per-mouse pulse counts. Missing entries follow app-wide defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notification_feedback: Option<super::notification_haptics::NotificationOverrides>,
 }
 
 impl DeviceConfig {
@@ -535,6 +538,7 @@ impl Default for DeviceConfig {
             gaming_key_mode: GamingKeyMode::Profiles,
             g_key_profile_names: BTreeMap::new(),
             haptics: None,
+            notification_feedback: None,
         }
     }
 }
@@ -712,6 +716,7 @@ struct RawDeviceConfig {
     #[serde(default)]
     g_key_profile_names: BTreeMap<GKeyProfile, String>,
     haptics: Option<HapticSettings>,
+    notification_feedback: Option<super::notification_haptics::NotificationOverrides>,
     #[serde(default = "default_true")]
     enabled: bool,
     #[serde(default)]
@@ -787,6 +792,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             gaming_key_mode: raw.gaming_key_mode,
             g_key_profile_names: raw.g_key_profile_names,
             haptics: raw.haptics,
+            notification_feedback: raw.notification_feedback,
         }
     }
 }

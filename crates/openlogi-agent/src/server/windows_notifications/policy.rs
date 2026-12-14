@@ -1,5 +1,7 @@
 //! Map Windows sources to allowed local signals before fetching their text.
-use openlogi_core::config::notification_haptics::{CodexSource, Feedback, NotificationHaptics};
+use openlogi_core::config::notification_haptics::{
+    Alert, CodexSource, Feedback, NotificationHaptics,
+};
 use openlogi_ipc::HapticPattern;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -227,23 +229,19 @@ impl Source {
                     &text,
                     "approval required,needs your approval,needs your input,waiting for your input,question for you,需要你确认,等待你确认,需要你的批准,需要你的输入,需要你回答,等待审批,请求批准",
                 ) {
-                    Feedback::Double
+                    r.feedback(Alert::CodexInput)
                 } else if keywords(
                     &text,
                     "task complete,turn complete,finished working,任务完成,任务已完成,已完成任务,已完成回复",
                 ) {
-                    Feedback::Single
+                    r.feedback(Alert::CodexComplete)
                 } else {
                     Feedback::Off
                 }
             }
             _ => Feedback::Off,
         };
-        match f {
-            Feedback::Off => None,
-            Feedback::Single => Some(HapticPattern::Single),
-            Feedback::Double => Some(HapticPattern::Double),
-        }
+        super::haptic_notification::pattern(f)
     }
 }
 
@@ -288,6 +286,10 @@ mod tests {
         assert_eq!(c.pattern(&r, "Needs your input"), Some(Double));
         assert_eq!(c.pattern(&r, "自动审批"), None);
         assert_eq!(c.pattern(&r, "Hello"), None);
+        r.codex_complete = Some(Feedback::Off);
+        r.codex_input = Some(Feedback::Single);
+        assert_eq!(c.pattern(&r, "任务已完成"), None);
+        assert_eq!(c.pattern(&r, "Needs your input"), Some(Single));
         r.codex = CodexSource::Off;
         assert_eq!(source(id, "ChatGPT", &r), None);
     }

@@ -1570,6 +1570,14 @@ fn haptic_settings_requests_and_payloads() {
     };
     assert_wire(&settings, "01003c");
     assert_wire(
+        &AgentRequest::PreviewNotification {
+            route: route.clone(),
+            pattern: HapticPattern::Double,
+        },
+        "3e000846303044434146450101",
+    );
+    assert_wire(&AgentResponse::PreviewNotification(Ok(())), "3e00");
+    assert_wire(
         &AgentRequest::ReadHaptics {
             route: route.clone(),
         },

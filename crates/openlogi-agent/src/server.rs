@@ -640,14 +640,29 @@ impl Agent for AgentServer {
         pattern: openlogi_ipc::HapticPattern,
     ) -> Result<(), openlogi_ipc::HapticNotificationError> {
         use openlogi_core::config::notification_haptics::CodexSource;
-        if self.orchestrator.lock().await.notification_haptics().codex != CodexSource::Hooks {
+        let Some((route, rules)) = haptic_notification::destination(&self).await else {
+            return Ok(());
+        };
+        if rules.codex != CodexSource::Hooks {
             return Ok(());
         }
         #[cfg(target_os = "windows")]
         if !windows_notifications::interruptible() {
             return Ok(());
         }
-        haptic_notification::notify(&self, pattern).await
+        let Some(pattern) = haptic_notification::codex_pattern(&rules, pattern) else {
+            return Ok(());
+        };
+        haptic_notification::notify_on(&self, route, pattern).await
+    }
+
+    async fn preview_notification(
+        self,
+        _: Context,
+        route: openlogi_hid::DeviceRoute,
+        pattern: openlogi_ipc::HapticPattern,
+    ) -> Result<(), openlogi_ipc::HapticNotificationError> {
+        haptic_notification::notify_on(&self, route, pattern).await
     }
 
     async fn notify_haptic(

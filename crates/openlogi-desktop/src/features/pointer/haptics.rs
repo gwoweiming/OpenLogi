@@ -8,6 +8,9 @@
 //! strength. While the engine is off the intensity has nothing to act on, so
 //! its slider greys out, as SmartShift's do outside ratchet mode.
 
+#[cfg(target_os = "windows")]
+mod notifications;
+
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Render, Styled,
     Subscription, Window, div, prelude::FluentBuilder as _, rgb,
@@ -79,6 +82,10 @@ fn snap_to_quarter(intensity: HapticIntensity) -> HapticIntensity {
 
 pub struct HapticsPanel {
     intensity: Option<IntensitySlider>,
+    #[cfg(target_os = "windows")]
+    preview: Option<notifications::Preview>,
+    #[cfg(target_os = "windows")]
+    preview_task: Option<gpui::Task<()>>,
     _state_obs: Subscription,
 }
 
@@ -87,11 +94,17 @@ impl HapticsPanel {
         let state_obs = AppState::repaint_on(cx, |event| {
             matches!(
                 event,
-                StateEvent::HapticsChanged(_) | StateEvent::DeviceConfigChanged(_)
+                StateEvent::HapticsChanged(_)
+                    | StateEvent::DeviceConfigChanged(_)
+                    | StateEvent::SettingsChanged
             )
         });
         Self {
             intensity: None,
+            #[cfg(target_os = "windows")]
+            preview: None,
+            #[cfg(target_os = "windows")]
+            preview_task: None,
             _state_obs: state_obs,
         }
     }
@@ -241,6 +254,14 @@ impl Render for HapticsPanel {
             shown,
             reachable,
         } = facts;
+        #[cfg(target_os = "windows")]
+        let notifications = self.notifications(
+            &key,
+            reachable
+                && matches!(load, HapticsLoad::Ready(_))
+                && shown.is_some_and(|s| !s.is_silent()),
+            cx,
+        );
         let content: AnyElement = match (load, shown) {
             _ if !reachable => {
                 status_line(tr!("pointer.device_offline_haptics_is_unavailable"), pal)
@@ -263,6 +284,20 @@ impl Render for HapticsPanel {
                     .into_any_element()
             }
         };
+        #[cfg(target_os = "windows")]
+        let content = h_flex()
+            .w_full()
+            .items_start()
+            .gap_5()
+            .flex_wrap()
+            .child(
+                div()
+                    .flex_basis(gpui::rems(17.))
+                    .flex_grow(1.)
+                    .min_w_0()
+                    .child(content),
+            )
+            .children(notifications);
         v_flex()
             .debug_selector(|| "haptics-panel".into())
             .gap_3()

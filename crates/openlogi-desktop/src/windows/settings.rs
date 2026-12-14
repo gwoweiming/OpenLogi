@@ -78,6 +78,8 @@ pub enum SettingsPage {
     /// Where Linux shows input-device access, which the agent needs to run.
     #[cfg(target_os = "linux")]
     Permissions,
+    #[cfg(target_os = "windows")]
+    Notifications,
     About,
 }
 
@@ -89,6 +91,8 @@ impl SettingsPage {
             Self::Updates => 1,
             #[cfg(target_os = "linux")]
             Self::Permissions => 2,
+            #[cfg(target_os = "windows")]
+            Self::Notifications => 2,
             // On Windows the notifications page occupies the permissions slot.
             Self::About => {
                 if cfg!(any(
@@ -309,6 +313,7 @@ impl SettingsView {
                         | StateEvent::InventoryChanged
                         | StateEvent::CameraPermissionChanged
                         | StateEvent::SettingsChanged
+                        | StateEvent::DeviceConfigChanged(_)
                         | StateEvent::LanguageChanged
                 ) {
                     // A settings change may have run the opportunistic

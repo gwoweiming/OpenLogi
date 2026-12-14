@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use openlogi_core::config::notification_haptics::{Alert, Feedback, NotificationHaptics};
 use openlogi_hid::{DeviceRoute, HapticWaveform, HidppOperation};
 use openlogi_ipc::{
     AgentSnapshot, HapticNotificationError as Error, HapticPattern, InventoryHealth,
@@ -40,8 +41,50 @@ fn target(snapshot: &AgentSnapshot) -> Result<DeviceRoute, Error> {
     Ok(route)
 }
 
+pub(super) async fn destination(
+    server: &AgentServer,
+) -> Option<(DeviceRoute, NotificationHaptics)> {
+    let route = target(&server.observable.snapshot()).ok()?;
+    let rules = server
+        .orchestrator
+        .lock()
+        .await
+        .notification_haptics(&route)?;
+    Some((route, rules))
+}
+
+pub(super) fn pattern(value: Feedback) -> Option<HapticPattern> {
+    match value {
+        Feedback::Off => None,
+        Feedback::Single => Some(HapticPattern::Single),
+        Feedback::Double => Some(HapticPattern::Double),
+    }
+}
+
+/// The CLI identifies the lifecycle event using its original pattern. A
+/// device's selected count is applied here once, never to an explicit preview.
+pub(super) fn codex_pattern(
+    rules: &NotificationHaptics,
+    event: HapticPattern,
+) -> Option<HapticPattern> {
+    let alert = match event {
+        HapticPattern::Single => Alert::CodexComplete,
+        HapticPattern::Double => Alert::CodexInput,
+        HapticPattern::Tick => return None,
+    };
+    pattern(rules.feedback(alert))
+}
+
 pub(super) async fn notify(server: &AgentServer, pattern: HapticPattern) -> Result<(), Error> {
     let route = target(&server.observable.snapshot())?;
+    notify_on(server, route, pattern).await
+}
+
+pub(super) async fn notify_on(
+    server: &AgentServer,
+    route: DeviceRoute,
+    pattern: HapticPattern,
+) -> Result<(), Error> {
     sequence(&server.notification_breaker, pattern, || async {
         if server.ring_haptics.sessions().paused || server.action_ring.is_showing() {
             return Err(Error::Busy);
@@ -110,6 +153,20 @@ async fn sequence<F: Future<Output = Result<(), Error>>>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hook_patterns_follow_the_selected_mouse() {
+        use openlogi_core::config::notification_haptics::{Feedback, NotificationHaptics};
+        use openlogi_ipc::HapticPattern::{Double, Single, Tick};
+        let mut rules = NotificationHaptics::default();
+        assert_eq!(super::codex_pattern(&rules, Single), Some(Single));
+        assert_eq!(super::codex_pattern(&rules, Double), Some(Double));
+        rules.codex_complete = Some(Feedback::Double);
+        rules.codex_input = Some(Feedback::Off);
+        assert_eq!(super::codex_pattern(&rules, Single), Some(Double));
+        assert_eq!(super::codex_pattern(&rules, Double), None);
+        assert_eq!(super::codex_pattern(&rules, Tick), None);
+    }
+
     use super::*;
     use openlogi_agent_core::observable::ObservableState;
     use openlogi_core::device::{

@@ -1064,8 +1064,13 @@ impl Orchestrator {
     #[must_use]
     pub fn notification_haptics(
         &self,
-    ) -> &openlogi_core::config::notification_haptics::NotificationHaptics {
-        &self.config.app_settings.notification_haptics
+        route: &DeviceRoute,
+    ) -> Option<openlogi_core::config::notification_haptics::NotificationHaptics> {
+        self.devices
+            .iter()
+            .find(|device| device.online && device.route.as_ref() == Some(route))
+            .filter(|device| self.config.device_enabled(&device.config_key))
+            .map(|device| self.config.notification_haptics_for(&device.config_key))
     }
 
     /// A cheap clone of the shared `Arc`s to hand to the watchers and hook.

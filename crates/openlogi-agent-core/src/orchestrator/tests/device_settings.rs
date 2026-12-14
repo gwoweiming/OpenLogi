@@ -1842,3 +1842,28 @@ fn a_reload_counts_the_users_haptics_choice() {
         "the reload counted the user's choice"
     );
 }
+
+#[test]
+fn notification_feedback_tracks_the_online_route_instead_of_the_focused_device() {
+    use openlogi_core::config::notification_haptics::{Alert, Feedback};
+    let mut config = Config::default();
+    config.app_settings.notification_haptics.browser = Feedback::Single;
+    config.set_notification_feedback("second", Alert::Browser, Feedback::Double);
+    let mut orch = orchestrator(config);
+    orch.devices = vec![
+        haptic_device("first", 1, true),
+        haptic_device("second", 2, true),
+    ];
+    let first = orch.devices[0].route.clone().unwrap();
+    let second = orch.devices[1].route.clone().unwrap();
+    assert_eq!(
+        orch.notification_haptics(&first).unwrap().browser,
+        Feedback::Single
+    );
+    assert_eq!(
+        orch.notification_haptics(&second).unwrap().browser,
+        Feedback::Double
+    );
+    orch.devices[1].online = false;
+    assert!(orch.notification_haptics(&second).is_none());
+}

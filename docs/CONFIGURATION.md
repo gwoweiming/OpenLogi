@@ -382,8 +382,22 @@ Common device fields are:
 ### Notification rules
 
 `[app_settings.notification_haptics]` is optional. Windows listening is
-off by default. Enable notification access in Windows and select the apps
-in **Settings → Notifications & haptics**. Here is a sample configuration.
+off by default. Manage Windows access, the Codex source and additional
+app filters in **Settings → Notifications & haptics**. For a supported mouse,
+open **Pointer → Haptics → Notification pulses**. Choose Off, One pulse or
+Two pulses for each row. A test sends only the selected pattern to the mouse,
+without writing hardware settings or simulating a notification. Tests require
+an online mouse with the engine enabled and nonzero intensity.
+
+The mouse inherits the app defaults below. Only changes are saved in its
+`notification_feedback` table, under the physical device key. Reset a row
+to follow the app default again. Completion and input requests use separate
+Codex rows, shared by the two mutually exclusive Codex sources. These rows
+default to one and two pulses respectively. The preview never bypasses a
+muted engine. The agent declines ambiguity when multiple haptic mice are
+online.
+
+Here is a sample configuration.
 
 ```toml
 [app_settings.notification_haptics]

@@ -469,11 +469,16 @@ fn pointer_tab(
                     .child(scrolling_card(pal, cx)),
             )
             .when(AppState::try_read(cx).is_some_and(AppState::current_haptics_supported), |grid| {
-                grid.child(pointer_grid_card(PanelCard::new(
+                let card = PanelCard::new(
                     tr!("pointer.haptic_feedback"),
                     Icon::empty().path("action-icons/bell.svg"),
                     haptics_panel.clone().into_any_element(),
-                ).fill()))
+                );
+                #[cfg(target_os = "windows")]
+                let grid = grid.child(div().w_full().child(card));
+                #[cfg(not(target_os = "windows"))]
+                let grid = grid.child(pointer_grid_card(card.fill()));
+                grid
             })
             .children(onboard_card(pal, cx).map(pointer_grid_card))
             // Full width, so it always starts its own row at the bottom.

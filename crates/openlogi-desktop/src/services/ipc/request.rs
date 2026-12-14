@@ -290,6 +290,29 @@ impl Request for SetFnLock {
     }
 }
 
+/// An explicit one-shot test. No hardware settings or config are written.
+#[cfg(target_os = "windows")]
+pub struct PreviewNotification {
+    pub route: DeviceRoute,
+    pub pattern: openlogi_ipc::HapticPattern,
+    pub reply: oneshot::Sender<bool>,
+}
+
+#[cfg(target_os = "windows")]
+impl Request for PreviewNotification {
+    type Answer = Result<(), openlogi_ipc::HapticNotificationError>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .preview_notification(context::current(), self.route.clone(), self.pattern)
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(matches!(outcome, Ok(Ok(()))));
+    }
+}
+
 /// Write a device's haptic settings now, answered as
 /// [`GuiUpdate::HapticsWritten`] with the settings the device echoes back.
 /// With `preview`, the device then plays one short pulse at them.
@@ -1328,6 +1351,8 @@ commands! {
     SetSidetone,
     SetForceSensing,
     SetHaptics,
+    #[cfg(target_os = "windows")]
+    PreviewNotification,
     SetBacklight,
     RenameEasySwitchHost,
     ReadDpi,

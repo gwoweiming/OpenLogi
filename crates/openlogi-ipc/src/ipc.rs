@@ -197,6 +197,7 @@ pub use succession::Identity;
 /// v47: `Agent::notify_haptic` appended for bounded feedback from local clients.
 ///      Device haptic settings, read/write operations and intensity errors appended.
 ///      Codex events have a separate source gate via `notify_codex`.
+///      `preview_notification` pins a test to the edited route.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -1309,4 +1310,10 @@ pub trait Agent {
     ) -> Result<HapticSettings, WriteError>;
     /// Dispatch a Codex hook only when that source is selected.
     async fn notify_codex(pattern: HapticPattern) -> Result<(), HapticNotificationError>;
+    /// Test a pulse count for the mouse being edited. Never persist a setting
+    /// or fall back to a different mouse when the selected route goes away.
+    async fn preview_notification(
+        route: DeviceRoute,
+        pattern: HapticPattern,
+    ) -> Result<(), HapticNotificationError>;
 }

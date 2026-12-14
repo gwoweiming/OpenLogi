@@ -194,3 +194,77 @@ impl AppState {
             .ensure_haptics(key, route, self.ipc_sender(), cx);
     }
 }
+
+#[cfg(target_os = "windows")]
+mod notifications {
+    use super::{AppState, DeviceKey, HapticsLoad, StateEvent, StateEvents};
+    use openlogi_core::config::notification_haptics::{Alert, Feedback, NotificationHaptics};
+    use openlogi_ipc::HapticPattern;
+    use tokio::sync::oneshot;
+
+    impl AppState {
+        pub(crate) fn device_notifications(&self, key: &DeviceKey) -> Option<NotificationHaptics> {
+            let record = self.current_record()?;
+            if !self.is_current_device(key) || !self.current_haptics_supported() {
+                return None;
+            }
+            Some(
+                self.config
+                    .notification_haptics_for(record.persistent_config_key()?),
+            )
+        }
+
+        pub(crate) fn notification_override_count(&self) -> usize {
+            self.config
+                .devices
+                .values()
+                .filter(|d| d.notification_feedback.is_some())
+                .count()
+        }
+
+        pub(crate) fn commit_device_notification(
+            &mut self,
+            key: &DeviceKey,
+            alert: Alert,
+            value: Feedback,
+        ) -> StateEvents {
+            if self
+                .device_notifications(key)
+                .is_some_and(|rules| rules.feedback(alert) != value)
+            {
+                self.config
+                    .edit(|config| config.set_notification_feedback(key.as_str(), alert, value));
+                self.persist_and_reload("device notification feedback");
+            }
+            StateEvent::DeviceConfigChanged(key.clone()).into()
+        }
+
+        /// Re-read the active selection at click time. A stale panel must not
+        /// send a pulse to a different mouse or silently turn the engine on.
+        pub(crate) fn preview_notification(
+            &self,
+            key: &DeviceKey,
+            alert: Alert,
+        ) -> Option<oneshot::Receiver<bool>> {
+            let HapticsLoad::Ready(reading) = self.current_haptics_load() else {
+                return None;
+            };
+            if reading.settings.is_silent() {
+                return None;
+            }
+            let route = self.current_record()?.route.clone()?;
+            let pattern = match self.device_notifications(key)?.feedback(alert) {
+                Feedback::Off => return None,
+                Feedback::Single => HapticPattern::Single,
+                Feedback::Double => HapticPattern::Double,
+            };
+            let (reply, rx) = oneshot::channel();
+            self.send_ipc(crate::services::ipc::PreviewNotification {
+                route,
+                pattern,
+                reply,
+            })
+            .then_some(rx)
+        }
+    }
+}

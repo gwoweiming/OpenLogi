@@ -153,7 +153,8 @@ the ring and notification pulses. Run `openlogi diag haptics` without
 options to inspect the device. The diagnostic write flags affect hardware
 directly and do not save preferences.
 
-On Windows, open **Settings → Notifications & haptics** to opt into
+On Windows, use **Pointer → Haptics → Notification pulses** to select and test
+each pattern. Open **Settings → Notifications & haptics** to opt into
 [notification rules](CONFIGURATION.md#notification-rules). This runs in
 the agent. The mouse controls and hardware support in this fork build on
 [OpenLogi #1992](https://github.com/AprilNEA/OpenLogi/pull/1992) and
@@ -192,7 +193,7 @@ absolute path to the CLI if it is outside the hook's search path.
 }
 ```
 
-In hook mode a top-level `Stop` requests one pulse. A matching
+By default in hook mode, a top-level `Stop` requests one pulse. A matching
 `PreToolUse` requests two for a structured question card. Questions in
 ordinary chat text do not trigger this rule. Continued stops,
 subagent events and malformed input are ignored. A `PermissionRequest`

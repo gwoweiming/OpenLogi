@@ -378,3 +378,164 @@ fn a_release_after_the_selection_moved_leaves_the_other_device_alone() {
         "nothing is written"
     );
 }
+
+#[cfg(target_os = "windows")]
+fn install_notification_mouse(
+    cx: &mut gpui::TestAppContext,
+) -> (
+    crate::state::DeviceKey,
+    openlogi_core::hid::DeviceRoute,
+    tokio::sync::mpsc::UnboundedReceiver<Command>,
+) {
+    use openlogi_core::config::notification_haptics::Feedback;
+    let mut config = Config::ephemeral();
+    config.app_settings.notification_haptics.windows = true;
+    config.app_settings.notification_haptics.browser = Feedback::Single;
+    let (state, receiver) = mouse_state(true, config);
+    let record = state.current_record().unwrap();
+    let key = record.device_key();
+    let route = record.route.clone().unwrap();
+    install(state, cx);
+    (key, route, receiver)
+}
+
+// SWR may enqueue unrelated inventory reads while a window redraws.
+#[cfg(target_os = "windows")]
+fn notification_actions(
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+) -> Vec<Command> {
+    drain(receiver)
+        .into_iter()
+        .filter(|c| {
+            matches!(
+                c,
+                Command::PreviewNotification(_) | Command::ReloadConfig(_) | Command::SetHaptics(_)
+            )
+        })
+        .collect()
+}
+
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestAppContext) {
+    use crate::features::pointer::haptics::HapticsPanel;
+    use crate::services::i18n::LOCALE_LOCK;
+    use gpui::{AppContext as _, Modifiers, VisualTestContext, px, size};
+    use openlogi_core::config::notification_haptics::{Alert, Feedback};
+    use openlogi_ipc::HapticPattern;
+
+    // Open a shell first, then navigate to the panel as a real user would.
+    // This also keeps the initial GPUI layout off the window-creation stack.
+    struct PanelHost(Option<gpui::Entity<HapticsPanel>>);
+    impl gpui::Render for PanelHost {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
+            use gpui::ParentElement as _;
+            gpui::div().children(self.0.clone())
+        }
+    }
+
+    let _guard = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("zh-CN");
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+    });
+    let (key, route, mut receiver) = install_notification_mouse(cx);
+    let host = cx.new(|_| PanelHost(None));
+    let handle = cx.open_window(size(px(900.), px(840.)), |window, cx| {
+        gpui_kit::component::Root::new(host.clone(), window, cx)
+    });
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    cx.run_until_parked();
+    answer_haptics_read(&mut receiver, reading(settings(true, 45)));
+    cx.run_until_parked();
+    host.update(cx, |view, cx| {
+        view.0 = Some(cx.new(HapticsPanel::new));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    let click = |visual: &mut VisualTestContext, id: &'static str| {
+        let bounds = visual
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        visual.simulate_click(bounds.center(), Modifiers::none());
+        visual.run_until_parked();
+        visual.update(|window, cx| window.draw(cx).clear(cx));
+    };
+    let mode = |visual: &mut VisualTestContext| {
+        visual.update(|_, cx| {
+            AppState::try_read(cx)
+                .unwrap()
+                .device_notifications(&key)
+                .unwrap()
+                .feedback(Alert::Browser)
+        })
+    };
+    assert_eq!(mode(&mut visual), Feedback::Single);
+    click(&mut visual, "notify-Browser-Double");
+    assert_eq!(mode(&mut visual), Feedback::Double);
+    assert!(
+        notification_actions(&mut receiver)
+            .iter()
+            .any(|c| matches!(c, Command::ReloadConfig(_)))
+    );
+    click(&mut visual, "notify-preview-Browser");
+    let mut commands = notification_actions(&mut receiver);
+    assert_eq!(commands.len(), 1);
+    let Command::PreviewNotification(request) = commands.remove(0) else {
+        panic!("expected preview")
+    };
+    assert_eq!(request.route, route);
+    assert_eq!(request.pattern, HapticPattern::Double);
+    request.reply.send(true).unwrap();
+    visual.run_until_parked();
+    click(&mut visual, "notify-Browser-Off");
+    assert_eq!(mode(&mut visual), Feedback::Off);
+    notification_actions(&mut receiver);
+    click(&mut visual, "notify-preview-Browser");
+    assert!(notification_actions(&mut receiver).is_empty());
+    click(&mut visual, "notify-reset-Browser");
+    assert_eq!(mode(&mut visual), Feedback::Single);
+    visual.simulate_resize(size(px(410.), px(1100.)));
+    visual.update(|window, cx| {
+        crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
+        window.draw(cx).clear(cx);
+    });
+    for id in [
+        "notify-preview-CodexComplete",
+        "notify-preview-CodexInput",
+        "notify-preview-Browser",
+        "notify-preview-WecomDirect",
+        "notify-preview-WecomMention",
+        "notify-preview-WecomAll",
+    ] {
+        let button = visual
+            .debug_bounds(id)
+            .unwrap_or_else(|| panic!("missing {id}"));
+        assert!(button.right() <= px(410.), "{id} overflows: {button:?}");
+    }
+    rust_i18n::set_locale("en");
+}
+
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn notification_preview_respects_silence(cx: &mut gpui::TestAppContext) {
+    use openlogi_core::config::notification_haptics::Alert;
+    let (state, mut receiver) = mouse_state(true, Config::ephemeral());
+    let key = state.current_record().unwrap().device_key();
+    install(state, cx);
+    answer_haptics_read(&mut receiver, reading(settings(true, 0)));
+    cx.run_until_parked();
+    assert!(
+        cx.read(|cx| AppState::try_read(cx)
+            .unwrap()
+            .preview_notification(&key, Alert::CodexComplete))
+            .is_none()
+    );
+    assert!(notification_actions(&mut receiver).is_empty());
+}

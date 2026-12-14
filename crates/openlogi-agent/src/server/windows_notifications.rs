@@ -176,17 +176,14 @@ pub(crate) async fn run(server: AgentServer) {
     let mut gate = Cooldown::default();
     let mut listener: Option<Subscription> = None;
     loop {
-        let rules = server
-            .orchestrator
-            .lock()
+        let Some(destination) = haptic_notification::destination(&server)
             .await
-            .notification_haptics()
-            .clone();
-        if !rules.listens() {
+            .filter(|(_, rules)| rules.listens())
+        else {
             listener = None;
             sleep(Duration::from_secs(1)).await;
             continue;
-        }
+        };
         if listener.is_none() {
             listener = Subscription::start();
         }
@@ -201,21 +198,23 @@ pub(crate) async fn run(server: AgentServer) {
             Duration::from_millis(1100)
         };
         let _ = timeout(interval, sub.wake.notified()).await;
-        if *server.orchestrator.lock().await.notification_haptics() != rules {
+        if haptic_notification::destination(&server).await.as_ref() != Some(&destination) {
+            listener = None;
             continue;
         }
-        let Ok(Some(patterns)) = timeout(RESCAN, sub.scan(&rules, &mut gate)).await else {
+        let Ok(Some(patterns)) = timeout(RESCAN, sub.scan(&destination.1, &mut gate)).await else {
             listener = None;
             sleep(RESCAN).await;
             continue;
         };
         // Never build up a queue of alerts while the mouse is busy.
         for pattern in patterns.into_iter().take(2) {
-            if *server.orchestrator.lock().await.notification_haptics() != rules || !interruptible()
+            if haptic_notification::destination(&server).await.as_ref() != Some(&destination)
+                || !interruptible()
             {
                 break;
             }
-            let _ = haptic_notification::notify(&server, pattern).await;
+            let _ = haptic_notification::notify_on(&server, destination.0.clone(), pattern).await;
         }
     }
 }

@@ -87,6 +87,8 @@ pub struct HapticsPanel {
     #[cfg(target_os = "windows")]
     groups_visible: bool,
     #[cfg(target_os = "windows")]
+    patterns_visible: bool,
+    #[cfg(target_os = "windows")]
     organizing: Option<DeviceKey>,
     #[cfg(target_os = "windows")]
     preview: Option<notifications::Preview>,
@@ -109,6 +111,8 @@ impl HapticsPanel {
             intensity: None,
             #[cfg(target_os = "windows")]
             groups_visible: false,
+            #[cfg(target_os = "windows")]
+            patterns_visible: false,
             #[cfg(target_os = "windows")]
             organizing: None,
             #[cfg(target_os = "windows")]

@@ -483,6 +483,14 @@ impl Agent for TestAgent {
         unreachable!("profile capture is read-only")
     }
 
+    async fn haptic_waveforms(
+        self,
+        _: TarpcContext,
+        _: openlogi_core::hid::DeviceRoute,
+    ) -> Option<u32> {
+        None
+    }
+
     async fn notify_hook_matches(
         self,
         _: TarpcContext,

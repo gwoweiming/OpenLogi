@@ -156,9 +156,9 @@ directly and do not save preferences.
 
 On Windows open **Haptics → Notification rules → Add rule**. Select
 **Windows notifications** or **Hook**, choose a preset or add your own
-conditions and set the default pulse count. **Try sample** checks only the
+conditions and set the default pattern. **Try sample** checks only the
 draft. Use **Organize** to change the shared [rule order](CONFIGURATION.md#notification-rules).
-Choose a pulse count directly in the list to override it for this mouse.
+Choose a pattern directly in the list to override it for this mouse.
 
 On the same tab, **Notification sources** contains the Windows listener,
 notification access, app groups, the per-app interval and Hook sources.
@@ -176,10 +176,23 @@ or ambiguous device selection can prevent the notification. Check the
 JSON result before assuming both requests were acknowledged. A timeout
 can happen after a pulse has played, so avoid automatic retries.
 
+Use **Custom patterns → New pattern** to name a sequence and choose an effect
+for each step. Only effects reported by the mouse are offered. The first
+effect plays immediately. Choose the pause before each later effect,
+up to five steps and 1000 ms of pauses in total. **Try pattern** uses the
+current intensity without saving the draft. **Cancel** discards the draft.
+
+After saving the first pattern, the three built-in choices and your patterns
+appear in the same menu. Use it in the list for this mouse or edit a rule's
+default to share the choice. Open **Patterns** to test, rename or edit a sequence.
+Each change applies to every binding that uses its ID. To delete a pattern,
+select an alternative on those bindings first. The **Double-pulse gap**
+control affects the built-in double pulse only.
+
 #### Any local app or script
 
 Use a distinct source ID per sender. Add a **Hook** rule with ID `build`,
-apply **Failed**, choose the default pulse count and save. Configure your
+apply **Failed**, choose the default pattern and save. Configure your
 application to run the command in **Hook setup**. The first example passes an
 event name. The second feeds equivalent JSON on stdin in PowerShell.
 

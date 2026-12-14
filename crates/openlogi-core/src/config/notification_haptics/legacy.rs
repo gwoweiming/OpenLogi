@@ -19,6 +19,7 @@ pub(super) struct Stored {
     rule_format: u8,
     windows: bool,
     double_gap_ms: super::DoubleGap,
+    patterns: Vec<super::SavedPattern>,
     codex: Option<Channel>,
     sources: Option<SourceBook>,
     codex_complete: Option<Feedback>,
@@ -158,11 +159,13 @@ impl TryFrom<Stored> for NotificationHaptics {
         let mut settings = Self {
             windows: old.windows,
             double_gap_ms: old.double_gap_ms,
+            patterns: std::mem::take(&mut old.patterns),
             sources: old.sources.take().unwrap_or_default(),
             saved_filters: std::mem::take(&mut old.saved_filters),
             ..Self::default()
         };
         settings.sources.normalize()?;
+        settings.validate_patterns()?;
         if old.rule_format > settings.rule_format {
             return Err("unsupported notification rule format");
         }

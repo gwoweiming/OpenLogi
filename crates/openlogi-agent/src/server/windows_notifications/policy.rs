@@ -1,7 +1,5 @@
 //! Select eligible sources before requesting title or body from Windows.
-use openlogi_core::config::notification_haptics::{
-    Feedback, Fields, NotificationHaptics, NotificationRule,
-};
+use openlogi_core::config::notification_haptics::{Fields, NotificationHaptics, NotificationRule};
 use openlogi_ipc::HapticPattern;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -11,6 +9,7 @@ pub(super) struct Source<'a> {
     id: &'a str,
     name: &'a str,
     candidates: Vec<&'a NotificationRule>,
+    settings: &'a NotificationHaptics,
 }
 
 /// Metadata-only matches are resolved before reading a toast. A catch-all
@@ -27,7 +26,7 @@ pub(super) fn source<'a>(
     for rule in &settings.rules {
         if rule.is_hook()
             || !settings.selected(rule)
-            || rule.feedback == Feedback::Off
+            || !settings.enabled(rule.feedback)
             || !settings.sources.accepts(&rule.app, id, name)
             || rule.problem(&settings.sources).is_some()
         {
@@ -44,6 +43,7 @@ pub(super) fn source<'a>(
         id,
         name,
         candidates,
+        settings,
     })
 }
 
@@ -59,7 +59,7 @@ impl Source<'_> {
             text,
         };
         let rule = self.candidates.iter().find(|r| r.filter.matches(fields))?;
-        super::haptic_notification::pattern(rule.feedback)
+        HapticPattern::resolve(self.settings, rule.feedback)
     }
 }
 
@@ -88,7 +88,7 @@ mod tests {
     use super::*;
     use HapticPattern::{Double, Single};
     use openlogi_core::config::notification_haptics::{
-        BROWSERS, Channel, Clause, Operator, WECOM, presets,
+        BROWSERS, Channel, Clause, Feedback, Operator, WECOM, presets,
     };
 
     fn preset(id: &str) -> NotificationRule {
@@ -329,5 +329,27 @@ mod tests {
         assert!(picked.needs_text());
         assert_eq!(picked.pattern("build failed\nbody"), Some(Single));
         assert_eq!(picked.pattern("build\nfailed"), None);
+    }
+    #[test]
+    fn a_custom_browser_pattern_needs_no_window_text_or_special_dispatch() {
+        use openlogi_core::config::notification_haptics::{
+            EffectId, PatternId, PulseSequence, SavedPattern,
+        };
+        let mut r = rules();
+        let id = PatternId::new(9).unwrap();
+        let sequence = PulseSequence {
+            first: EffectId::try_new(27).unwrap(),
+            then: vec![],
+        };
+        r.rules[0].feedback = Feedback::Pattern(id);
+        assert_eq!(source("Chrome", "Google Chrome", &r), None);
+        r.patterns.push(SavedPattern {
+            id,
+            name: "Subtle".into(),
+            sequence: sequence.clone(),
+        });
+        let active = source("Chrome", "Google Chrome", &r).unwrap();
+        assert!(!active.needs_text());
+        assert_eq!(active.pattern(""), Some(HapticPattern::Custom(sequence)));
     }
 }

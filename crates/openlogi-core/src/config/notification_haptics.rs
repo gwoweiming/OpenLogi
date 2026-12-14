@@ -3,10 +3,12 @@
 mod fields;
 mod filter;
 mod legacy;
+mod patterns;
 mod sources;
 
 pub use fields::Fields;
 pub use filter::{Clause, Filter, Join, Operator, RuleProblem, WINDOWS_FIELDS, terms};
+pub use patterns::{EffectId, NextPulse, PatternId, PulseSequence, SavedPattern};
 pub use sources::{Adapter, AppGroup, Channel, HookSource, SourceBook};
 // Identifiers for pre-configuration formats and the compatible CLI spelling.
 pub use legacy::{BROWSERS, WECOM};
@@ -47,8 +49,8 @@ pub(crate) use legacy::split_overrides;
 /// Only differences from the application defaults are stored on the device.
 pub type NotificationOverrides = BTreeMap<String, Feedback>;
 
-/// A pause after the first acknowledgement, in milliseconds. The device
-/// still needs time for two replies within the two-second notification budget.
+/// A pause after a device acknowledgement in milliseconds. Built-in double
+/// pulses and the steps of custom patterns share these timing bounds.
 #[nutype::nutype(
     const_fn,
     validate(greater_or_equal = 1, less_or_equal = 1000),
@@ -77,7 +79,7 @@ impl DoubleGap {
     }
 }
 
-/// The number of pulses to request for an allowed application.
+/// A feedback choice for an allowed event.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Feedback {
@@ -88,6 +90,8 @@ pub enum Feedback {
     Single,
     /// A pair of pulses.
     Double,
+    /// A reusable, independently editable pattern.
+    Pattern(PatternId),
 }
 
 /// An independent copy of a reusable filter. It never grants notification access.
@@ -235,6 +239,8 @@ impl NotificationRule {
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Catalog {
+    default_waveform: Option<EffectId>,
+    waveforms: BTreeMap<String, String>,
     titles: BTreeMap<String, String>,
     preset: Vec<NotificationRule>,
 }
@@ -264,6 +270,12 @@ pub fn preset_title_key(id: &str) -> Option<&'static str> {
     catalog().titles.get(id).map(String::as_str)
 }
 
+/// Localized name for a firmware effect. Support always comes from the device.
+#[must_use]
+pub fn waveform_title_key(id: EffectId) -> Option<&'static str> {
+    catalog().waveforms.get(&id.to_string()).map(String::as_str)
+}
+
 /// Local preferences. No notification contents or event history are saved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "legacy::Stored")]
@@ -275,6 +287,9 @@ pub struct NotificationHaptics {
     pub windows: bool,
     /// Shared by Windows alerts, Hook alerts and manual notification previews.
     pub double_gap_ms: DoubleGap,
+    /// Reusable named sequences. No pattern is enabled just by saving it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub patterns: Vec<SavedPattern>,
     /// Per-source channel, input settings and Windows aliases.
     pub sources: SourceBook,
     /// Ordered application and Hook rules.
@@ -290,6 +305,7 @@ impl Default for NotificationHaptics {
             rule_format: 3,
             windows: false,
             double_gap_ms: DoubleGap::default(),
+            patterns: Vec::new(),
             sources: SourceBook::default(),
             rules: presets()
                 .iter()
@@ -348,7 +364,7 @@ impl NotificationHaptics {
             && self.rules.iter().any(|r| {
                 self.selected(r)
                     && !r.is_hook()
-                    && r.feedback != Feedback::Off
+                    && self.enabled(r.feedback)
                     && !r.app.trim().is_empty()
             })
     }
@@ -366,7 +382,7 @@ impl NotificationHaptics {
             .find(|r| {
                 r.is_hook()
                     && self.selected(r)
-                    && r.feedback != Feedback::Off
+                    && self.enabled(r.feedback)
                     && r.match_key(&self.sources)
                         .is_some_and(|key| matches.contains(&key))
             })
@@ -397,7 +413,9 @@ impl Config {
     /// Selecting the application value makes this mouse follow future changes.
     pub fn set_notification_feedback(&mut self, key: &str, id: &str, mode: Feedback) {
         let defaults = &self.app_settings.notification_haptics;
-        if defaults.rule(id).is_none() {
+        if defaults.rule(id).is_none()
+            || (matches!(mode, Feedback::Pattern(_)) && !defaults.enabled(mode))
+        {
             return;
         }
         if defaults.feedback(id) == mode {

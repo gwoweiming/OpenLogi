@@ -71,8 +71,6 @@ use reflex::SpawnReflex;
 use request::LinkLost;
 #[cfg(all(target_os = "macos", debug_assertions))]
 pub use request::PollEventMonitor;
-#[cfg(target_os = "windows")]
-pub use request::PreviewNotification;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
     PairFlowPeer, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock,
@@ -82,6 +80,8 @@ pub use request::{
     SetLight, SetLightManualPower, SetLighting, SetPointerSpeed, SetReportRate, SetSidetone,
     SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
 };
+#[cfg(target_os = "windows")]
+pub use request::{HapticWaveforms, PreviewNotification};
 
 /// Complete identity of one Disable Keys write/reload transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]

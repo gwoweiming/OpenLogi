@@ -427,7 +427,10 @@ fn notification_actions(
         .filter(|c| {
             matches!(
                 c,
-                Command::PreviewNotification(_) | Command::ReloadConfig(_) | Command::SetHaptics(_)
+                Command::PreviewNotification(_)
+                    | Command::ReloadConfig(_)
+                    | Command::SetHaptics(_)
+                    | Command::HapticWaveforms(_)
             )
         })
         .collect()
@@ -831,3 +834,6 @@ fn notification_editor_adds_edits_and_tests_an_arbitrary_application(
     assert_eq!(rules(&mut visual), edited);
     rust_i18n::set_locale("en");
 }
+
+#[cfg(target_os = "windows")]
+mod patterns;

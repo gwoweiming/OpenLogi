@@ -543,3 +543,139 @@ fn notification_double_gap_is_independent_of_source_permissions_and_throttling()
         toml::from_str::<NotificationHaptics>(&format!("double_gap_ms={bad}")).unwrap_err();
     }
 }
+
+fn sample_pattern() -> SavedPattern {
+    SavedPattern {
+        id: PatternId::new(19).unwrap(),
+        name: "Two taps and a knock".to_owned(),
+        sequence: PulseSequence {
+            first: EffectId::try_new(4).unwrap(),
+            then: [(100, 4), (310, 12)]
+                .map(|(ms, index)| NextPulse {
+                    after_ms: DoubleGap::try_new(ms).unwrap(),
+                    effect: EffectId::try_new(index).unwrap(),
+                })
+                .to_vec(),
+        },
+    }
+}
+
+#[cfg(feature = "fs")]
+#[test]
+fn custom_pattern_round_trips_across_rule_and_device_scopes_by_id() {
+    let mut cfg = Config::default();
+    let saved = sample_pattern();
+    let id = saved.id;
+    let mode = Feedback::Pattern(id);
+    let settings = &mut cfg.app_settings.notification_haptics;
+    settings.patterns.push(saved);
+    settings
+        .rules
+        .iter_mut()
+        .find(|r| r.id == "hook_question")
+        .unwrap()
+        .feedback = mode;
+    let key = settings
+        .rule("hook_question")
+        .unwrap()
+        .match_key(&settings.sources)
+        .unwrap();
+    assert_eq!(settings.hook_feedback(&[key]), mode);
+    assert_eq!(cfg.next_notification_pattern_id().unwrap().get(), 20);
+    cfg.set_notification_feedback("offline", "hook_complete", mode);
+    cfg.set_notification_feedback("other", "hook_question", Feedback::Off);
+    cfg.set_notification_feedback(
+        "other",
+        "hook_complete",
+        Feedback::Pattern(PatternId::new(123).unwrap()),
+    );
+    assert_eq!(cfg.notification_pattern_usage(id), (1, 1));
+    let text = toml::to_string(&cfg).unwrap();
+    let mut copy: Config = toml::from_str(&text).unwrap();
+    assert_eq!(
+        copy.app_settings.notification_haptics,
+        cfg.app_settings.notification_haptics
+    );
+    let mut revised = copy.app_settings.notification_haptics.clone();
+    revised.patterns[0].name = "紧急".into();
+    revised.patterns[0].sequence.then[1].after_ms = DoubleGap::try_new(285).unwrap();
+    copy.set_notification_haptics(revised.clone());
+    let mouse = copy.notification_haptics_for("offline");
+    assert_eq!(mouse.hook_feedback(&[key]), mode);
+    assert_eq!(mouse.feedback("hook_complete"), mode);
+    assert_eq!(mouse.pattern(id), revised.pattern(id));
+    let other = copy.notification_haptics_for("other");
+    assert_eq!(other.feedback("hook_complete"), Feedback::Single);
+    assert_eq!(other.hook_feedback(&[key]), Feedback::Off);
+    assert_eq!(copy.notification_pattern_usage(id), (1, 1));
+    copy.set_notification_feedback("offline", "hook_complete", Feedback::Single);
+    assert_eq!(copy.notification_pattern_usage(id), (1, 0));
+    assert_eq!(
+        copy.notification_haptics_for("offline")
+            .feedback("hook_complete"),
+        Feedback::Single
+    );
+}
+
+#[test]
+fn pattern_constraints_validate_whole_sequences_and_names_without_device_io() {
+    let mut p = sample_pattern();
+    assert!(p.sequence.playable((1 << 4) | (1 << 12)));
+    assert!(!p.sequence.playable(1 << 4));
+    assert_eq!(p.sequence.steps().count(), 3);
+    assert_eq!(
+        waveform_title_key(p.sequence.first),
+        Some("alerts.wave_tap")
+    );
+    EffectId::try_new(32).unwrap_err();
+    assert!(EffectId::try_new(31).unwrap().supported(1 << 31));
+    toml::from_str::<PulseSequence>("first=32").unwrap_err();
+    toml::from_str::<PulseSequence>("first=3\nthen=[{after_ms=0,effect=1}]").unwrap_err();
+    let mut prefs = NotificationHaptics::default();
+    assert!(!prefs.enabled(Feedback::Pattern(p.id)));
+    p.sequence.then[1].after_ms = DoubleGap::try_new(900).unwrap();
+    assert!(p.sequence.is_valid());
+    p.sequence.then[1].after_ms = DoubleGap::try_new(901).unwrap();
+    assert!(!p.sequence.is_valid());
+    prefs.patterns.push(p.clone());
+    let invalid = |settings: &NotificationHaptics| {
+        let text = toml::to_string(settings).unwrap();
+        toml::from_str::<NotificationHaptics>(&text).unwrap_err();
+    };
+    invalid(&prefs);
+    p.sequence.then.resize(5, p.sequence.then[0]);
+    p.sequence.then[1] = p.sequence.then[0];
+    assert!(!p.sequence.is_valid());
+    p.sequence.then.pop();
+    assert!(p.sequence.is_valid());
+    p.name = "Same ID".into();
+    prefs.patterns = vec![sample_pattern(), p];
+    invalid(&prefs);
+    prefs.patterns[1].id = PatternId::new(25).unwrap();
+    prefs.patterns[1].name = "  TWO TAPS AND A KNOCK  ".into();
+    invalid(&prefs);
+    prefs.patterns[1].name = "  ".into();
+    invalid(&prefs);
+}
+
+#[test]
+fn missing_pattern_ids_do_not_acquire_new_bindings_from_a_different_device() {
+    let mut cfg = Config::default();
+    cfg.app_settings.notification_haptics.rules[0].feedback =
+        Feedback::Pattern(PatternId::new(1).unwrap());
+    cfg.devices
+        .entry("offline".into())
+        .or_default()
+        .notification_feedback = Some(
+        [(
+            "hook_question".to_string(),
+            Feedback::Pattern(PatternId::new(2).unwrap()),
+        )]
+        .into(),
+    );
+    assert_eq!(cfg.next_notification_pattern_id().unwrap().get(), 3);
+    assert_eq!(EffectId::preferred(0), None);
+    assert_eq!(EffectId::preferred(0x0800_7fff).unwrap().into_inner(), 1);
+    assert_eq!(EffectId::preferred(1 << 27).unwrap().into_inner(), 27);
+    assert_eq!(EffectId::available(0x0800_7fff).count(), 16);
+}

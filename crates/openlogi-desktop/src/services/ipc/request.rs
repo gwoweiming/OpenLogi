@@ -290,6 +290,28 @@ impl Request for SetFnLock {
     }
 }
 
+/// Read only on demand, when the pattern editor is opened.
+#[cfg(target_os = "windows")]
+pub struct HapticWaveforms {
+    pub route: DeviceRoute,
+    pub reply: oneshot::Sender<Option<u32>>,
+}
+
+#[cfg(target_os = "windows")]
+impl Request for HapticWaveforms {
+    type Answer = Option<u32>;
+
+    async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
+        client
+            .haptic_waveforms(context::current(), self.route.clone())
+            .await
+    }
+
+    fn deliver(self, outcome: Result<Self::Answer, Unavailable>, _: &UpdateSender) {
+        let _ = self.reply.send(outcome.ok().flatten());
+    }
+}
+
 /// An explicit one-shot test. No hardware settings or config are written.
 #[cfg(target_os = "windows")]
 pub struct PreviewNotification {
@@ -304,7 +326,7 @@ impl Request for PreviewNotification {
 
     async fn call(&self, client: &AgentClient) -> Result<Self::Answer, RpcError> {
         client
-            .preview_notification(context::current(), self.route.clone(), self.pattern)
+            .preview_notification(context::current(), self.route.clone(), self.pattern.clone())
             .await
     }
 
@@ -1353,6 +1375,8 @@ commands! {
     SetHaptics,
     #[cfg(target_os = "windows")]
     PreviewNotification,
+    #[cfg(target_os = "windows")]
+    HapticWaveforms,
     SetBacklight,
     RenameEasySwitchHost,
     ReadDpi,

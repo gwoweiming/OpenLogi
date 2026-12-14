@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use openlogi_core::app::ForegroundApp;
 use openlogi_core::binding::{ActionRingIcon, ActionRingSize, ActionRingSlot};
+use openlogi_core::config::notification_haptics::{Feedback, NotificationHaptics, PulseSequence};
 use openlogi_core::config::{ConfigRevision, FlowPeerName, FlowPublicKey, Lighting};
 use openlogi_core::device::{
     BatteryInfo, ChangedOnLight, DeviceInventory, DeviceKind, LightState, LockKey, StandaloneDevice,
@@ -199,6 +200,7 @@ pub use succession::Identity;
 ///      Codex events have a separate source gate via `notify_codex`.
 ///      `preview_notification` pins a test to the edited route.
 ///      `notify_hook_matches` carries matched rule digests, never Hook JSON.
+///      Added custom sequences and the on-demand device waveform mask.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -942,8 +944,9 @@ pub struct NoticeObservation {
     pub language: Option<String>,
 }
 
-/// A notification is one bounded operation, even when two pulses are requested.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A notification is one bounded operation, including custom sequences.
+/// Keep the original three discriminants stable.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HapticPattern {
     /// One confirmation pulse.
     Single,
@@ -951,6 +954,36 @@ pub enum HapticPattern {
     Double,
     /// One subtle collision pulse.
     Tick,
+    /// An immediate firmware effect followed by bounded delays and effects.
+    Custom(PulseSequence),
+}
+
+impl HapticPattern {
+    /// Resolve the current rule or device choice. The same conversion is used
+    /// by matched Hooks, Windows notifications, and explicit previews.
+    #[must_use]
+    pub fn resolve(settings: &NotificationHaptics, choice: Feedback) -> Option<Self> {
+        match choice {
+            Feedback::Off => None,
+            Feedback::Single => Some(Self::Single),
+            Feedback::Double => Some(Self::Double),
+            Feedback::Pattern(id) => settings
+                .pattern(id)
+                .filter(|p| p.sequence.is_valid())
+                .map(|p| Self::Custom(p.sequence.clone())),
+        }
+    }
+
+    /// Number of firmware commands in the request. A single waveform can
+    /// itself contain several tactile transitions.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        match self {
+            Self::Single | Self::Tick => 1,
+            Self::Double => 2,
+            Self::Custom(sequence) => sequence.then.len() + 1,
+        }
+    }
 }
 
 /// Why the agent could not confirm the complete notification.
@@ -1320,4 +1353,6 @@ pub trait Agent {
     /// Matched filters in the one-shot command. Revalidate them against the
     /// current rule book and apply the active mouse's overrides in the agent.
     async fn notify_hook_matches(keys: Vec<[u8; 32]>) -> Result<(), HapticNotificationError>;
+    /// Query the current device's supported haptic effect mask. Never plays an effect.
+    async fn haptic_waveforms(route: DeviceRoute) -> Option<u32>;
 }

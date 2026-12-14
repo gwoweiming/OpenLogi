@@ -118,11 +118,8 @@ pub(super) async fn execute(client: &AgentClient, options: HapticArgs) -> Result
     let pattern = options
         .count
         .ok_or_else(|| ApiError::new("invalid_value", "missing pulse count"))?;
+    let count = pattern.count();
     play(client, pattern).await?;
-    let count = match pattern {
-        HapticPattern::Single | HapticPattern::Tick => 1,
-        HapticPattern::Double => 2,
-    };
     Ok(json!({ "count": count, "acknowledged": count }))
 }
 
@@ -247,14 +244,9 @@ fn event_keys(
 
 #[cfg(test)]
 fn event_count(reader: impl io::Read, home: Option<&Path>) -> Option<HapticPattern> {
-    use openlogi_core::config::notification_haptics::Feedback;
     let settings = NotificationHaptics::default();
     let keys = event_keys(reader, home, &settings);
-    match settings.hook_feedback(&keys) {
-        Feedback::Single => Some(HapticPattern::Single),
-        Feedback::Double => Some(HapticPattern::Double),
-        Feedback::Off => None,
-    }
+    HapticPattern::resolve(&settings, settings.hook_feedback(&keys))
 }
 
 #[cfg(test)]

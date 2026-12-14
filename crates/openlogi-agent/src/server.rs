@@ -644,6 +644,10 @@ impl Agent for AgentServer {
         Ok(())
     }
 
+    async fn haptic_waveforms(self, _: Context, route: DeviceRoute) -> Option<u32> {
+        haptic_notification::waveforms(&self, &route).await.ok()
+    }
+
     async fn notify_hook_matches(
         self,
         _: Context,
@@ -652,7 +656,9 @@ impl Agent for AgentServer {
         let Some((route, rules)) = haptic_notification::destination(&self).await else {
             return Ok(());
         };
-        let Some(pattern) = haptic_notification::pattern(rules.hook_feedback(&keys)) else {
+        let Some(pattern) =
+            openlogi_ipc::HapticPattern::resolve(&rules, rules.hook_feedback(&keys))
+        else {
             return Ok(());
         };
         #[cfg(target_os = "windows")]

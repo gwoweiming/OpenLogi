@@ -27,7 +27,7 @@ impl Render for Harness {
                 active
                     .iter()
                     .enumerate()
-                    .map(|(i, r)| rule_item(r, i, active.len(), &settings.sources, cx)),
+                    .map(|(i, r)| rule_item(r, i, &settings, cx)),
             )
             .child(sources_card(
                 &settings,

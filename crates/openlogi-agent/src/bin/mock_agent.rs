@@ -1629,6 +1629,10 @@ impl Agent for MockAgent {
         Err(openlogi_ipc::HapticNotificationError::Unavailable)
     }
 
+    async fn haptic_waveforms(self, _: Context, _: openlogi_core::hid::DeviceRoute) -> Option<u32> {
+        None
+    }
+
     async fn notify_hook_matches(
         self,
         _: Context,

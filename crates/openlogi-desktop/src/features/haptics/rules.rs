@@ -4,6 +4,7 @@ mod channels;
 mod editor;
 mod groups;
 mod interval;
+pub(super) mod patterns;
 mod sources;
 #[cfg(test)]
 mod tests;
@@ -35,6 +36,7 @@ pub(super) fn mode_label(mode: Feedback) -> SharedString {
         Feedback::Off => tr!("alerts.off"),
         Feedback::Single => tr!("alerts.single"),
         Feedback::Double => tr!("alerts.double"),
+        Feedback::Pattern(_) => tr!("alerts.pattern_missing"),
     }
 }
 
@@ -86,12 +88,19 @@ pub(super) fn rule_label(rule: &NotificationRule, book: &SourceBook) -> SharedSt
     format!("{app} · {key}").into()
 }
 
-fn summary(rule: &NotificationRule, book: &SourceBook) -> SharedString {
+fn summary(rule: &NotificationRule, settings: &Rules) -> SharedString {
+    let book = &settings.sources;
     let mut parts = Vec::new();
     if !book.selected(rule) {
         parts.push(tr!("alerts.channel_off").to_string());
     }
-    parts.push(tr!("alerts.default_pulse", mode = mode_label(rule.feedback)).to_string());
+    parts.push(
+        tr!(
+            "alerts.default_pulse",
+            mode = patterns::label(rule.feedback, settings)
+        )
+        .to_string(),
+    );
     if !rule.label.is_empty() {
         parts.push(app_name(&rule.app, book).to_string());
     }
@@ -160,12 +169,12 @@ fn confirm_delete(rule: &NotificationRule, window: &mut Window, cx: &mut App) {
 pub(super) fn rule_item(
     rule: &NotificationRule,
     index: usize,
-    count: usize,
-    book: &SourceBook,
+    settings: &Rules,
     cx: &App,
 ) -> gpui::AnyElement {
-    let name = rule_label(rule, book);
-    let description = summary(rule, book);
+    let count = settings.rules.len();
+    let name = rule_label(rule, &settings.sources);
+    let description = summary(rule, settings);
     let pal = theme::palette(cx);
     let up = rule.id.clone();
     let down = rule.id.clone();

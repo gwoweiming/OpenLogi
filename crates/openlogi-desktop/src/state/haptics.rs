@@ -197,7 +197,7 @@ impl AppState {
 #[cfg(target_os = "windows")]
 mod notifications {
     use super::{AppState, DeviceKey, HapticsLoad, StateEvent, StateEvents};
-    use openlogi_core::config::notification_haptics::{Feedback, NotificationHaptics};
+    use openlogi_core::config::notification_haptics::{Feedback, NotificationHaptics, PatternId};
     use openlogi_ipc::HapticPattern;
     use tokio::sync::oneshot;
 
@@ -237,6 +237,40 @@ mod notifications {
             key: &DeviceKey,
             alert: &str,
         ) -> Option<oneshot::Receiver<bool>> {
+            let rules = self.device_notifications(key)?;
+            let pattern = HapticPattern::resolve(&rules, rules.feedback(alert))?;
+            self.preview_pattern(key, pattern)
+        }
+
+        pub(crate) fn next_notification_pattern_id(&self) -> Option<PatternId> {
+            self.config.next_notification_pattern_id()
+        }
+
+        pub(crate) fn notification_pattern_usage(&self, id: PatternId) -> (usize, usize) {
+            self.config.notification_pattern_usage(id)
+        }
+
+        pub(crate) fn effect_mask(
+            &self,
+            key: &DeviceKey,
+        ) -> Option<oneshot::Receiver<Option<u32>>> {
+            if !self.is_current_device(key) || !self.current_haptics_supported() {
+                return None;
+            }
+            let route = self.current_record()?.route.clone()?;
+            let (reply, rx) = oneshot::channel();
+            self.send_ipc(crate::services::ipc::HapticWaveforms { route, reply })
+                .then_some(rx)
+        }
+
+        pub(crate) fn preview_pattern(
+            &self,
+            key: &DeviceKey,
+            pattern: HapticPattern,
+        ) -> Option<oneshot::Receiver<bool>> {
+            if !self.is_current_device(key) || !self.current_haptics_supported() {
+                return None;
+            }
             let HapticsLoad::Ready(reading) = self.current_haptics_load() else {
                 return None;
             };
@@ -244,11 +278,6 @@ mod notifications {
                 return None;
             }
             let route = self.current_record()?.route.clone()?;
-            let pattern = match self.device_notifications(key)?.feedback(alert) {
-                Feedback::Off => return None,
-                Feedback::Single => HapticPattern::Single,
-                Feedback::Double => HapticPattern::Double,
-            };
             let (reply, rx) = oneshot::channel();
             self.send_ipc(crate::services::ipc::PreviewNotification {
                 route,

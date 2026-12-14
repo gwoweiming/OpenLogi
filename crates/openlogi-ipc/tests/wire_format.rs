@@ -1565,6 +1565,9 @@ fn disable_keys_requests_are_appended() {
 
 #[test]
 fn haptic_settings_requests_and_payloads() {
+    use openlogi_core::config::notification_haptics::{
+        DoubleGap, EffectId, NextPulse, PulseSequence,
+    };
     use openlogi_core::hid::{HapticIntensity, HapticLevels, HapticReading, HapticSettings};
     let route = DeviceRoute::Bolt {
         receiver_uid: "F00DCAFE".into(),
@@ -1583,6 +1586,27 @@ fn haptic_settings_requests_and_payloads() {
         },
         "3e000846303044434146450101",
     );
+    let sequence = PulseSequence {
+        first: EffectId::try_new(4).unwrap(),
+        then: vec![NextPulse {
+            after_ms: DoubleGap::try_new(160).unwrap(),
+            effect: EffectId::try_new(1).unwrap(),
+        }],
+    };
+    assert_wire(
+        &AgentRequest::PreviewNotification {
+            route: route.clone(),
+            pattern: HapticPattern::Custom(sequence),
+        },
+        "3e0008463030444341464501030401a001",
+    );
+    assert_wire(
+        &AgentRequest::HapticWaveforms {
+            route: route.clone(),
+        },
+        "400008463030444341464501",
+    );
+    assert_wire(&AgentResponse::HapticWaveforms(Some(31)), "40011f");
     assert_wire(&AgentResponse::PreviewNotification(Ok(())), "3e00");
     assert_wire(
         &AgentRequest::ReadHaptics {

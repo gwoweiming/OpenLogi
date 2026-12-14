@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use openlogi_core::config::notification_haptics::{Feedback, NotificationHaptics};
+use openlogi_core::config::notification_haptics::NotificationHaptics;
 use openlogi_hid::{DeviceRoute, HapticWaveform, HidppOperation};
 use openlogi_ipc::{
     AgentSnapshot, HapticNotificationError as Error, HapticPattern, InventoryHealth,
@@ -51,12 +51,21 @@ pub(super) async fn destination(
     Some((route, rules))
 }
 
-pub(super) fn pattern(value: Feedback) -> Option<HapticPattern> {
-    match value {
-        Feedback::Off => None,
-        Feedback::Single => Some(HapticPattern::Single),
-        Feedback::Double => Some(HapticPattern::Double),
-    }
+/// Intersect device support with effects the driver knows how to play.
+/// Reading capabilities must not depend on the motor being enabled.
+pub(super) async fn waveforms(server: &AgentServer, route: &DeviceRoute) -> Result<u32, Error> {
+    let mask = server
+        .shared
+        .device(route)
+        .run(HidppOperation::ReadHaptics, |channel| async move {
+            openlogi_hid::haptic_waveforms_on(&channel).await
+        })
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    let known = (0..32u8)
+        .filter(|id| HapticWaveform::try_from(*id).is_ok())
+        .fold(0u32, |mask, id| mask | (1u32 << id));
+    Ok(mask & known)
 }
 
 pub(super) async fn notify(server: &AgentServer, pattern: HapticPattern) -> Result<(), Error> {
@@ -76,39 +85,40 @@ pub(super) async fn notify_on(
     } else {
         Duration::ZERO
     };
-    sequence(&server.notification_breaker, pattern, gap, || async {
-        if server.ring_haptics.sessions().paused || server.action_ring.is_showing() {
-            return Err(Error::Busy);
-        }
-        // A disconnect during the gap must not send the second pulse to
-        // whichever other mouse happens to be online now.
-        if target(&server.observable.snapshot())? != route {
-            return Err(Error::Unavailable);
-        }
-        let waveform = if pattern == HapticPattern::Tick {
-            HapticWaveform::SubtleCollision
-        } else {
-            HapticWaveform::DampStateChange
-        };
-        let expected = &route;
-        let sent = server
-            .shared
-            .device(&route)
-            .run(HidppOperation::PlayHaptic, |channel| async move {
-                openlogi_hid::play_notification_on(&channel, waveform, || {
-                    !server.ring_haptics.sessions().paused
-                        && !server.action_ring.is_showing()
-                        && target(&server.observable.snapshot()).as_ref() == Ok(expected)
+    let route = &route;
+    sequence(
+        &server.notification_breaker,
+        pattern,
+        gap,
+        waveforms(server, route),
+        |waveform| async move {
+            if server.ring_haptics.sessions().paused || server.action_ring.is_showing() {
+                return Err(Error::Busy);
+            }
+            // A disconnect during the gap must not send a later pulse to
+            // whichever other mouse happens to be online now.
+            if target(&server.observable.snapshot())? != *route {
+                return Err(Error::Unavailable);
+            }
+            let sent = server
+                .shared
+                .device(route)
+                .run(HidppOperation::PlayHaptic, |channel| async move {
+                    openlogi_hid::play_notification_on(&channel, waveform, || {
+                        !server.ring_haptics.sessions().paused
+                            && !server.action_ring.is_showing()
+                            && target(&server.observable.snapshot()).as_ref() == Ok(route)
+                    })
+                    .await
                 })
                 .await
-            })
-            .await
-            .map_err(|error| {
-                tracing::debug!(%error,"haptic notification failed");
-                Error::Failed
-            })?;
-        if sent { Ok(()) } else { Err(Error::Busy) }
-    })
+                .map_err(|error| {
+                    tracing::debug!(%error,"haptic notification failed");
+                    Error::Failed
+                })?;
+            if sent { Ok(()) } else { Err(Error::Busy) }
+        },
+    )
     .await
 }
 
@@ -116,21 +126,47 @@ async fn sequence<F: Future<Output = Result<(), Error>>>(
     gate: &Mutex<HapticBreaker>,
     pattern: HapticPattern,
     gap: Duration,
-    play: impl Fn() -> F,
+    capabilities: impl Future<Output = Result<u32, Error>>,
+    play: impl Fn(HapticWaveform) -> F,
 ) -> Result<(), Error> {
-    // The gate spans the pair, but each play releases the device's transport
+    // The gate spans the sequence, but each play releases the device's transport
     // turn before sleeping. Ring feedback has its own failure budget.
     let mut breaker = gate.try_lock().map_err(|_| Error::Busy)?;
     if !breaker.allows(Instant::now()) {
         return Err(Error::Busy);
     }
     let result = timeout(PLAY_BUDGET, async {
-        play().await?;
-        if pattern == HapticPattern::Double {
-            sleep(gap).await;
-            play().await?;
+        match pattern {
+            HapticPattern::Tick => play(HapticWaveform::SubtleCollision).await,
+            HapticPattern::Single => play(HapticWaveform::DampStateChange).await,
+            HapticPattern::Double => {
+                play(HapticWaveform::DampStateChange).await?;
+                sleep(gap).await;
+                play(HapticWaveform::DampStateChange).await
+            }
+            HapticPattern::Custom(steps) => {
+                // Validate everything before playing even the first pulse.
+                // Built-ins do not pay for an extra capability exchange.
+                if !steps.is_valid() || !steps.playable(capabilities.await?) {
+                    return Err(Error::Unavailable);
+                }
+                let commands = steps
+                    .steps()
+                    .map(|(ms, id)| {
+                        let effect = HapticWaveform::try_from(id.into_inner())
+                            .map_err(|_| Error::Unavailable)?;
+                        Ok((Duration::from_millis(u64::from(ms)), effect))
+                    })
+                    .collect::<Result<Vec<_>, Error>>()?;
+                for (pause, effect) in commands {
+                    if !pause.is_zero() {
+                        sleep(pause).await;
+                    }
+                    play(effect).await?;
+                }
+                Ok(())
+            }
         }
-        Ok(())
     })
     .await
     .unwrap_or(Err(Error::Failed));
@@ -146,7 +182,82 @@ async fn sequence<F: Future<Output = Result<(), Error>>>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use openlogi_core::config::notification_haptics::DoubleGap;
+    use openlogi_core::config::notification_haptics::{
+        DoubleGap, EffectId, NextPulse, PulseSequence,
+    };
+
+    fn example() -> PulseSequence {
+        PulseSequence {
+            first: EffectId::try_new(4).unwrap(),
+            then: [(85, 4), (270, 1)]
+                .map(|(ms, id)| NextPulse {
+                    after_ms: DoubleGap::try_new(ms).unwrap(),
+                    effect: EffectId::try_new(id).unwrap(),
+                })
+                .to_vec(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn custom_effects_wait_from_the_last_ack_and_use_each_own_gap() {
+        let sent = std::cell::RefCell::new(Vec::new());
+        let start = tokio::time::Instant::now();
+        let log = &sent;
+        sequence(
+            &Mutex::default(),
+            HapticPattern::Custom(example()),
+            Duration::ZERO,
+            ready(Ok(0x12)),
+            |wave| async move {
+                log.borrow_mut()
+                    .push((start.elapsed().as_millis(), u8::from(wave)));
+                sleep(Duration::from_millis(15)).await;
+                Ok(())
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(sent.into_inner(), [(0, 4), (100, 4), (385, 1)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn custom_preflight_never_sends_an_unsupported_prefix_or_plays_after_a_refusal() {
+        let mut long = example();
+        long.then[1].after_ms = DoubleGap::try_new(999).unwrap();
+        let mut unknown = example();
+        unknown.then[1].effect = EffectId::try_new(31).unwrap();
+        for (steps, mask) in [(example(), 0x10), (long, u32::MAX), (unknown, u32::MAX)] {
+            let result = sequence(
+                &Mutex::default(),
+                HapticPattern::Custom(steps),
+                Duration::ZERO,
+                ready(Ok(mask)),
+                |_| -> std::future::Ready<Result<(), Error>> {
+                    panic!("must preflight before playing")
+                },
+            )
+            .await;
+            assert_eq!(result, Err(Error::Unavailable));
+        }
+        let count = Cell::new(0);
+        let result = sequence(
+            &Mutex::default(),
+            HapticPattern::Custom(example()),
+            Duration::ZERO,
+            ready(Ok(0x12)),
+            |_| {
+                count.set(count.get() + 1);
+                ready(if count.get() == 2 {
+                    Err(Error::Busy)
+                } else {
+                    Ok(())
+                })
+            },
+        )
+        .await;
+        assert_eq!(result, Err(Error::Busy));
+        assert_eq!(count.get(), 2);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn double_gap_begins_after_the_first_ack_and_uses_the_saved_value() {
@@ -155,14 +266,20 @@ mod tests {
             let ack = Duration::from_millis(17);
             let start = tokio::time::Instant::now();
             let sent = Cell::new(0);
-            sequence(&Mutex::default(), HapticPattern::Double, gap, || async {
-                if sent.get() == 1 {
-                    assert_eq!(start.elapsed(), ack + gap);
-                }
-                sent.set(sent.get() + 1);
-                sleep(ack).await;
-                Ok(())
-            })
+            sequence(
+                &Mutex::default(),
+                HapticPattern::Double,
+                gap,
+                pending(),
+                |_| async {
+                    if sent.get() == 1 {
+                        assert_eq!(start.elapsed(), ack + gap);
+                    }
+                    sent.set(sent.get() + 1);
+                    sleep(ack).await;
+                    Ok(())
+                },
+            )
             .await
             .unwrap();
             assert_eq!(sent.get(), 2);
@@ -237,7 +354,7 @@ mod tests {
             let sent = Cell::new(0);
             let start = tokio::time::Instant::now();
             let gap = DoubleGap::default().duration();
-            let result = sequence(&Mutex::default(), pattern, gap, || {
+            let result = sequence(&Mutex::default(), pattern, gap, pending(), |_| {
                 sent.set(sent.get() + 1);
                 ready(if sent.get() == 1 { first } else { second })
             })
@@ -256,14 +373,18 @@ mod tests {
         let gate = Mutex::default();
         let (slow, concurrent) = tokio::join!(
             biased;
-            sequence(&gate, HapticPattern::Double, DoubleGap::default().duration(), pending),
-            sequence(&gate, HapticPattern::Single, Duration::ZERO, || ready(Ok(()))),
+            sequence(&gate, HapticPattern::Double, DoubleGap::default().duration(), pending(), |_| pending()),
+            sequence(&gate, HapticPattern::Single, Duration::ZERO, pending(), |_| ready(Ok(()))),
         );
         assert_eq!(slow, Err(Error::Failed));
         assert_eq!(concurrent, Err(Error::Busy));
-        sequence(&gate, HapticPattern::Single, Duration::ZERO, || {
-            ready(Ok(()))
-        })
+        sequence(
+            &gate,
+            HapticPattern::Single,
+            Duration::ZERO,
+            pending(),
+            |_| ready(Ok(())),
+        )
         .await
         .unwrap();
     }

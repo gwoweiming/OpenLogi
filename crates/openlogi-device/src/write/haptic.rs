@@ -574,6 +574,21 @@ async fn change_haptics_on_channel(
         .map_err(classify)
 }
 
+/// Read only the supported waveform bits, without writing a setting or
+/// starting a preview. The agent checks them again before a custom sequence.
+pub async fn haptic_waveforms_on(shared: &SharedChannel) -> Result<u32, WriteError> {
+    let mut device = open_device(shared.channel(), shared.device_index()).await?;
+    let (feature, _) = resolve_feature(&mut device).await?;
+    let capabilities = feature.get_capabilities().await.map_err(|error| {
+        classify_hidpp_error(
+            error,
+            HidppOperation::ReadHaptics,
+            HapticFeedbackFeature::ID,
+        )
+    })?;
+    Ok(capabilities.waveforms.bits())
+}
+
 /// Read the haptic settings of the device on an open channel, which
 /// intensities it accepts, and its factory intensity.
 pub async fn read_haptics_on(

@@ -415,14 +415,57 @@ Use **Organize** on the same list to reorder, edit or delete rules, including
 those on inactive channels. Return with **Done**. Put specific rules first.
 The first enabled match wins.
 An exclusion skips just that rule. To silence a term everywhere, exclude it
-from fallbacks too. Each mouse can override the default number of pulses
+from fallbacks too. Each mouse can override the default pattern
 and use **Test** with an online device, the haptic engine enabled and nonzero
 intensity. Removing a rule removes its per-mouse overrides.
 
 **Double-pulse gap** sets the pause after the first acknowledgement for all
-double alerts and previews. The `double_gap_ms` value defaults to 160 and
+built-in double alerts and previews. The `double_gap_ms` value defaults to 160 and
 accepts integers between 1 and 1000. Very short gaps may feel like a single
 pulse. This is independent of the Windows per-app alert interval.
+
+#### Custom patterns
+
+From **Haptics → Notification rules**, open **Custom patterns → New pattern**.
+Name the pattern and choose its effects. The editor reads the connected
+mouse's supported effects on demand. **Add step** starts with the configured
+double-pulse gap. Later changes to that setting leave saved steps intact.
+**Try pattern** plays the draft without writing config or hardware settings.
+
+Select a saved pattern in a rule's editor for all mice or in the list for
+just this mouse. Hook and Windows sources share the library. Rename or edit
+a pattern under **Patterns** to update every reference. Deletion is available
+only after removing its references, including inactive rules and offline
+device overrides.
+
+The first effect is immediate. Each following pause begins after the
+previous acknowledgement. Allow one to five effects and at most 1000 ms of
+pauses total. The agent checks the entire sequence against the mouse before
+starting. If an effect is unavailable, it skips the sequence. A busy ring,
+disconnect or missed reply stops the remaining steps. A firmware effect may
+itself contain multiple tactile transitions. Intensity stays at the mouse's
+current setting.
+
+For example, add this entry to the shared library and use
+`feedback = { pattern = 1 }` in a rule. This plays two light taps followed
+by a knock on a mouse supporting effects 4 and 12.
+
+```toml
+[[app_settings.notification_haptics.patterns]]
+id = 1
+name = "Urgent"
+[app_settings.notification_haptics.patterns.sequence]
+first = 4
+then = [
+    { after_ms = 100, effect = 4 },
+    { after_ms = 310, effect = 12 },
+]
+```
+
+Keep each name and positive numeric ID unique. Use the editor to choose
+effects supported by your device. Its list comes from the device waveform
+mask, with display labels in
+[presets.toml](../crates/openlogi-core/src/config/notification_haptics/presets.toml).
 
 #### Sources and delivery
 
@@ -514,7 +557,8 @@ Preserve existing profiles like `sources.hooks.codex` when adding your own.
   `saved_filters` with a `name`, `hook` flag and the same `filter` structure.
   The optional `event_field` marks the exact field to adapt when copying
   between senders. Omitting it preserves every field literally.
-- `feedback` is `off`, `single` or `double`. Disabled rules are skipped.
+- `feedback` is `off`, `single`, `double` or a library reference such as
+  `{ pattern = 1 }`. Disabled rules and missing patterns are skipped.
   The device table's `notification_feedback` maps rule IDs to overrides.
   Legacy settings migrate in memory on load and are written on the next save.
   A combined question/approval preference carries over to both new rules.

@@ -333,7 +333,9 @@ impl RuleForm {
             return Err(Issue::Invalid(RuleProblem::Reserved));
         }
         let settings = current(cx);
-        if settings.sources != self.book {
+        if settings.sources != self.book
+            || (matches!(draft.feedback, Feedback::Pattern(_)) && !settings.enabled(draft.feedback))
+        {
             return Err(Issue::Conflict);
         }
         if let Some(issue) = draft.problem(&settings.sources) {
@@ -511,6 +513,22 @@ impl RuleForm {
     }
 
     fn modes(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        let settings = current(cx);
+        if !settings.patterns.is_empty() {
+            let view = cx.weak_entity();
+            return super::patterns::picker(
+                "rule-pattern".into(),
+                self.feedback,
+                &settings,
+                move |mode, cx| {
+                    let _ = view.update(cx, |form, cx| {
+                        form.feedback = mode;
+                        form.issue = None;
+                        cx.notify();
+                    });
+                },
+            );
+        }
         ButtonGroup::new("rule-default")
             .outline()
             .children(MODES.into_iter().map(|mode| {

@@ -1,3 +1,6 @@
+# Preferred starting effect for a new pattern, if advertised by the mouse.
+default_waveform = 1
+
 [titles]
 direct = "alerts.direct"
 mention = "alerts.mention"
@@ -140,3 +143,27 @@ app = "@hook:*"
 feedback = "double"
 [preset.filter]
 clauses = [{ field = "$event", op = "equals", value = "waiting" }]
+
+# Display names only. The current mouse supplies the supported IDs.
+[waveforms]
+0 = "alerts.wave_crisp"
+1 = "alerts.wave_confirm"
+2 = "alerts.wave_edge"
+3 = "alerts.wave_soft"
+4 = "alerts.wave_tap"
+5 = "alerts.wave_happy"
+6 = "alerts.wave_angry"
+7 = "alerts.wave_done"
+8 = "alerts.wave_square"
+9 = "alerts.wave_wave"
+10 = "alerts.wave_firework"
+11 = "alerts.wave_mad"
+12 = "alerts.wave_knock"
+13 = "alerts.wave_jingle"
+14 = "alerts.wave_ring"
+15 = "alerts.wave_breath"
+16 = "alerts.wave_box"
+17 = "alerts.wave_belly"
+18 = "alerts.wave_timer"
+19 = "alerts.wave_signal"
+27 = "alerts.wave_whisper"

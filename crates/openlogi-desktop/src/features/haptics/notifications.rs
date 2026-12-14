@@ -6,13 +6,20 @@ use crate::ui::components::{PanelCard, control_button};
 use crate::ui::theme::{self, SelectableStyle as _, Typography as _};
 use crate::windows::settings::{SettingsPage, open_at};
 use gpui::{
-    App, Context, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, div,
-    prelude::FluentBuilder as _,
+    App, Context, InteractiveElement as _, IntoElement, ParentElement, Rems, SharedString, Styled,
+    div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::{Disableable as _, Selectable as _, button::ButtonGroup, h_flex, v_flex};
+use gpui_kit::component::{
+    Disableable as _, IconName, Selectable as _, button::ButtonGroup, h_flex, v_flex,
+};
 use openlogi_core::config::notification_haptics::{Alert, CodexSource, Feedback};
 use std::time::Duration;
+
+// Reserve the same action column throughout a preview, including while the
+// text changes from Test to Testing and Sent. Scale with the app's type size.
+const TEST_WIDTH: Rems = rems(5.75);
+const MODE_MIN_WIDTH: Rems = rems(3.25);
 
 const ALERTS: [Alert; 6] = [
     Alert::CodexComplete,
@@ -98,9 +105,7 @@ impl HapticsPanel {
         let pal = theme::palette(cx);
         let busy = self.preview.as_ref().is_some_and(|p| p.sent.is_none());
         let preview = self.preview.as_ref().filter(|p| p.key == *key);
-        let hint = if preview.is_some_and(|p| p.sent == Some(false)) {
-            Some(tr!("alerts.test_failed"))
-        } else if !ready {
+        let hint = if !ready {
             Some(tr!("alerts.preview_hint"))
         } else if !rules.windows {
             Some(tr!("alerts.system_off"))
@@ -117,23 +122,31 @@ impl HapticsPanel {
                 panel.child(div().text_caption().text_color(pal.text_muted).child(text))
             });
         for alert in ALERTS {
+            // Keep the two Codex events and the three WeCom rules together.
+            if matches!(alert, Alert::Browser | Alert::WecomDirect) {
+                body = body.child(div().w_full().h(px(1.)).flex_shrink_0().bg(pal.border));
+            }
             let current = rules.feedback(alert);
             let default = defaults.feedback(alert);
             let name = row_label(key, alert, current, default, pal);
             let choices = mode_choices(key, alert, current, cx);
-            let action = match preview.filter(|p| p.alert == alert).map(|p| p.sent) {
-                Some(None) => tr!("alerts.testing"),
-                Some(Some(true)) => tr!("alerts.tested"),
-                _ => tr!("alerts.test"),
-            };
             let test = test_button(
                 key,
                 alert,
-                action,
+                preview.filter(|p| p.alert == alert),
                 !ready || busy || current == Feedback::Off,
                 cx,
             );
             body = body.child(pattern_row(name, choices, test));
+        }
+        // A transient failure must not move any of the controls under the pointer.
+        if preview.is_some_and(|p| p.sent == Some(false)) {
+            body = body.child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_danger)
+                    .child(tr!("alerts.test_failed")),
+            );
         }
         Some(notification_card(body).into_any_element())
     }
@@ -146,6 +159,7 @@ fn mode_choices(key: &DeviceKey, alert: Alert, current: Feedback, cx: &App) -> B
             let key = key.clone();
             control_button(format!("notify-{alert:?}-{mode:?}"))
                 .debug_selector(move || format!("notify-{alert:?}-{mode:?}"))
+                .min_w(MODE_MIN_WIDTH)
                 .label(mode_label(mode))
                 .selected(current == mode)
                 .selected_segment(current == mode, cx)
@@ -156,6 +170,8 @@ fn mode_choices(key: &DeviceKey, alert: Alert, current: Feedback, cx: &App) -> B
 fn notification_card(body: gpui::Div) -> PanelCard {
     let settings = control_button("haptics-settings")
         .ghost()
+        .icon(IconName::Settings)
+        .min_w(TEST_WIDTH)
         .label(tr!("alerts.manage"))
         .on_click(|_, _, cx| open_at(SettingsPage::Notifications, cx));
     PanelCard::new(
@@ -173,8 +189,12 @@ fn row_label(
     default: Feedback,
     pal: theme::Palette,
 ) -> gpui::AnyElement {
-    v_flex()
+    h_flex()
+        .flex_basis(rems(11.))
+        .flex_grow(1.)
         .min_w_0()
+        .flex_wrap()
+        .gap_2()
         .child(
             div()
                 .text_body()
@@ -197,7 +217,7 @@ fn row_label(
 fn test_button(
     key: &DeviceKey,
     alert: Alert,
-    action: SharedString,
+    preview: Option<&Preview>,
     disabled: bool,
     cx: &Context<HapticsPanel>,
 ) -> gpui::AnyElement {
@@ -205,7 +225,12 @@ fn test_button(
     control_button(format!("notify-preview-{alert:?}"))
         .debug_selector(move || format!("notify-preview-{alert:?}"))
         .outline()
-        .label(action)
+        .w(TEST_WIDTH)
+        .map(|button| match preview.map(|p| p.sent) {
+            Some(None) => button.label(tr!("alerts.testing")),
+            Some(Some(true)) => button.icon(IconName::Check).label(tr!("alerts.tested")),
+            _ => button.label(tr!("alerts.test")),
+        })
         .disabled(disabled)
         .on_click(cx.listener(move |view, _, _, cx| view.preview(key.clone(), alert, cx)))
         .into_any_element()
@@ -215,8 +240,8 @@ fn pattern_row(name: gpui::AnyElement, choices: ButtonGroup, test: gpui::AnyElem
     h_flex()
         .w_full()
         .flex_wrap()
-        .justify_between()
+        .justify_end()
         .gap_2()
         .child(name)
-        .child(h_flex().gap_2().flex_shrink_0().child(choices).child(test))
+        .child(h_flex().gap_3().flex_shrink_0().child(choices).child(test))
 }

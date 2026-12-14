@@ -415,14 +415,44 @@ fn notification_actions(
         .collect()
 }
 
+/// Column positions must be independent of which row is active and which
+/// label its preview button is showing.
 #[cfg(target_os = "windows")]
-#[gpui::test]
-fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestAppContext) {
+fn notification_columns(visual: &mut gpui::VisualTestContext) -> [gpui::Pixels; 3] {
+    let rows = [
+        ("notify-CodexComplete-Off", "notify-preview-CodexComplete"),
+        ("notify-CodexInput-Off", "notify-preview-CodexInput"),
+        ("notify-Browser-Off", "notify-preview-Browser"),
+        ("notify-WecomDirect-Off", "notify-preview-WecomDirect"),
+        ("notify-WecomMention-Off", "notify-preview-WecomMention"),
+        ("notify-WecomAll-Off", "notify-preview-WecomAll"),
+    ];
+    let columns = rows.map(|(mode, preview)| {
+        let choice = visual
+            .debug_bounds(mode)
+            .unwrap_or_else(|| panic!("missing {mode}"));
+        let test = visual
+            .debug_bounds(preview)
+            .unwrap_or_else(|| panic!("missing {preview}"));
+        assert!(
+            choice.right() < test.left(),
+            "{preview} overlaps its mode selector"
+        );
+        [choice.left(), test.left(), test.right()]
+    });
+    for row in &columns[1..] {
+        assert_eq!(row, &columns[0], "misaligned notification columns");
+    }
+    columns[0]
+}
+
+#[cfg(target_os = "windows")]
+fn open_notification_panel(
+    cx: &mut gpui::TestAppContext,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Command>,
+) -> gpui::VisualTestContext {
     use crate::features::haptics::HapticsPanel;
-    use crate::services::i18n::LOCALE_LOCK;
-    use gpui::{AppContext as _, Modifiers, VisualTestContext, px, size};
-    use openlogi_core::config::notification_haptics::{Alert, Feedback};
-    use openlogi_ipc::HapticPattern;
+    use gpui::{AppContext as _, VisualTestContext, px, size};
 
     // Open a shell first, then navigate to the panel as a real user would.
     // This also keeps the initial GPUI layout off the window-creation stack.
@@ -438,20 +468,13 @@ fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestA
         }
     }
 
-    let _guard = LOCALE_LOCK.lock().unwrap();
-    rust_i18n::set_locale("zh-CN");
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        crate::ui::theme::register_builtin_themes(cx);
-    });
-    let (key, route, mut receiver) = install_notification_mouse(cx);
     let host = cx.new(|_| PanelHost(None));
     let handle = cx.open_window(size(px(900.), px(840.)), |window, cx| {
         gpui_kit::component::Root::new(host.clone(), window, cx)
     });
     let mut visual = VisualTestContext::from_window(handle.into(), cx);
     cx.run_until_parked();
-    answer_haptics_read(&mut receiver, reading(settings(true, 45)));
+    answer_haptics_read(receiver, reading(settings(true, 45)));
     cx.run_until_parked();
     host.update(cx, |view, cx| {
         view.0 = Some(cx.new(HapticsPanel::new));
@@ -459,6 +482,25 @@ fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestA
     });
     cx.run_until_parked();
     visual.update(|window, cx| window.draw(cx).clear(cx));
+    visual
+}
+
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestAppContext) {
+    use crate::services::i18n::LOCALE_LOCK;
+    use gpui::{Modifiers, VisualTestContext, px, size};
+    use openlogi_core::config::notification_haptics::{Alert, Feedback};
+    use openlogi_ipc::HapticPattern;
+
+    let _guard = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("zh-CN");
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+    });
+    let (key, route, mut receiver) = install_notification_mouse(cx);
+    let mut visual = open_notification_panel(cx, &mut receiver);
     let click = |visual: &mut VisualTestContext, id: &'static str| {
         let bounds = visual
             .debug_bounds(id)
@@ -476,15 +518,18 @@ fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestA
                 .feedback(Alert::Browser)
         })
     };
+    let columns = notification_columns(&mut visual);
     assert_eq!(mode(&mut visual), Feedback::Single);
     click(&mut visual, "notify-Browser-Double");
     assert_eq!(mode(&mut visual), Feedback::Double);
+    assert_eq!(notification_columns(&mut visual), columns);
     assert!(
         notification_actions(&mut receiver)
             .iter()
             .any(|c| matches!(c, Command::ReloadConfig(_)))
     );
     click(&mut visual, "notify-preview-Browser");
+    assert_eq!(notification_columns(&mut visual), columns, "in flight");
     let mut commands = notification_actions(&mut receiver);
     assert_eq!(commands.len(), 1);
     let Command::PreviewNotification(request) = commands.remove(0) else {
@@ -494,6 +539,14 @@ fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestA
     assert_eq!(request.pattern, HapticPattern::Double);
     request.reply.send(true).unwrap();
     visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(notification_columns(&mut visual), columns, "acknowledged");
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_secs(3));
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(notification_columns(&mut visual), columns, "back to idle");
     click(&mut visual, "notify-Browser-Off");
     assert_eq!(mode(&mut visual), Feedback::Off);
     notification_actions(&mut receiver);
@@ -501,24 +554,32 @@ fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestA
     assert!(notification_actions(&mut receiver).is_empty());
     click(&mut visual, "notify-reset-Browser");
     assert_eq!(mode(&mut visual), Feedback::Single);
+    assert_eq!(notification_columns(&mut visual), columns);
     visual.simulate_resize(size(px(410.), px(1100.)));
     visual.update(|window, cx| {
         crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
         window.draw(cx).clear(cx);
     });
-    for id in [
-        "notify-preview-CodexComplete",
-        "notify-preview-CodexInput",
-        "notify-preview-Browser",
-        "notify-preview-WecomDirect",
-        "notify-preview-WecomMention",
-        "notify-preview-WecomAll",
-    ] {
-        let button = visual
-            .debug_bounds(id)
-            .unwrap_or_else(|| panic!("missing {id}"));
-        assert!(button.right() <= px(410.), "{id} overflows: {button:?}");
-    }
+    let narrow = notification_columns(&mut visual);
+    assert!(narrow[0] >= px(0.) && narrow[2] <= px(410.));
+    click(&mut visual, "notify-preview-Browser");
+    assert_eq!(notification_columns(&mut visual), narrow, "narrow preview");
+    let actions = notification_actions(&mut receiver);
+    let request = actions
+        .into_iter()
+        .find_map(|command| match command {
+            Command::PreviewNotification(request) => Some(request),
+            _ => None,
+        })
+        .expect("narrow preview");
+    request.reply.send(true).unwrap();
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        notification_columns(&mut visual),
+        narrow,
+        "narrow acknowledgement"
+    );
     rust_i18n::set_locale("en");
 }
 

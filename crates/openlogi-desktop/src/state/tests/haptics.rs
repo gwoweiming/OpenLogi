@@ -418,7 +418,7 @@ fn notification_actions(
 #[cfg(target_os = "windows")]
 #[gpui::test]
 fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestAppContext) {
-    use crate::features::pointer::haptics::HapticsPanel;
+    use crate::features::haptics::HapticsPanel;
     use crate::services::i18n::LOCALE_LOCK;
     use gpui::{AppContext as _, Modifiers, VisualTestContext, px, size};
     use openlogi_core::config::notification_haptics::{Alert, Feedback};

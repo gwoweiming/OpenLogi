@@ -146,14 +146,15 @@ openlogi api haptic --count 1
 openlogi api haptic --count 2
 ```
 
-In **Pointer → Haptics**, adjust intensity, power saving and the engine
+Open your mouse and select **Haptics** in the sidebar, just below **Pointer**.
+Adjust intensity, power saving and the engine
 switch for each supported mouse. Release the slider to preview your
 selection. Muting the engine or setting intensity to zero also silences
 the ring and notification pulses. Run `openlogi diag haptics` without
 options to inspect the device. The diagnostic write flags affect hardware
 directly and do not save preferences.
 
-On Windows, use **Pointer → Haptics → Notification pulses** to select and test
+On Windows, use **Haptics → Notification pulses** to select and test
 each pattern. Open **Settings → Notifications & haptics** to opt into
 [notification rules](CONFIGURATION.md#notification-rules). This runs in
 the agent. The mouse controls and hardware support in this fork build on

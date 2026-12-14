@@ -1,4 +1,4 @@
-//! Haptic feedback controls for the Pointer tab.
+//! Haptic feedback controls for the dedicated device tab.
 //!
 //! Three controls over the HID++ `0x19b0` configuration: the firmware engine,
 //! the intensity, and battery-saving haptics. Each change goes through
@@ -20,7 +20,7 @@ use openlogi_core::hid::{HapticIntensity, HapticLevels, HapticSettings};
 
 use crate::state::{AppState, DeviceKey, HapticsLoad, StateEvent};
 use crate::ui::commit_slider::{CommitSlider, SliderRange};
-use crate::ui::components::{Toggle, toggle_row};
+use crate::ui::components::{PanelCard, Toggle, toggle_row};
 use crate::ui::section::section_label;
 use crate::ui::slider_row::disabled_track;
 use crate::ui::status::{retry_line, status_line};
@@ -284,25 +284,18 @@ impl Render for HapticsPanel {
                     .into_any_element()
             }
         };
-        #[cfg(target_os = "windows")]
-        let content = h_flex()
-            .w_full()
-            .items_start()
-            .gap_5()
-            .flex_wrap()
-            .child(
-                div()
-                    .flex_basis(gpui::rems(17.))
-                    .flex_grow(1.)
-                    .min_w_0()
-                    .child(content),
-            )
-            .children(notifications);
-        v_flex()
+        let panel = v_flex()
             .debug_selector(|| "haptics-panel".into())
-            .gap_3()
+            .gap_4()
             .w_full()
-            .child(content)
+            .child(PanelCard::new(
+                tr!("pointer.haptic_feedback"),
+                gpui_kit::component::Icon::empty().path(crate::app_assets::HAPTICS_ICON),
+                content,
+            ));
+        #[cfg(target_os = "windows")]
+        let panel = panel.children(notifications);
+        panel
     }
 }
 

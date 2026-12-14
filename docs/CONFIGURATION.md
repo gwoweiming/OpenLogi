@@ -365,7 +365,7 @@ Common device fields are:
   MX Master 4): `enabled` turns the haptic engine on or off, `power_save` turns
   its battery saving on or off, and `intensity` is a percentage from `0` to
   `100` (a device that offers only 25, 50, 75 and 100 takes only those). The
-  desktop app sets all three in the Pointer tab's Haptics card; releasing the
+  desktop app sets all three in the Haptics tab. Releasing the
   intensity slider plays one short pulse at the new strength. The agent writes
   them when the device connects and when a save changes them; absent leaves
   the device's own settings. They also govern the Actions Ring's feedback:
@@ -384,7 +384,7 @@ Common device fields are:
 `[app_settings.notification_haptics]` is optional. Windows listening is
 off by default. Manage Windows access, the Codex source and additional
 app filters in **Settings → Notifications & haptics**. For a supported mouse,
-open **Pointer → Haptics → Notification pulses**. Choose Off, One pulse or
+open **Haptics → Notification pulses**. Choose Off, One pulse or
 Two pulses for each row. A test sends only the selected pattern to the mouse,
 without writing hardware settings or simulating a notification. Tests require
 an online mouse with the engine enabled and nonzero intensity.

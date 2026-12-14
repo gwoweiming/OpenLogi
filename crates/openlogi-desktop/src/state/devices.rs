@@ -125,6 +125,13 @@ pub struct DeviceRecord {
 }
 
 impl DeviceRecord {
+    /// The feedback motor is distinct from a programmable touch surface.
+    /// Only a measured or remembered capability should expose its controls.
+    #[must_use]
+    pub(crate) fn supports_haptics(&self) -> bool {
+        self.capabilities.is_some_and(|caps| caps.haptic_feedback)
+    }
+
     /// [`Self::capabilities`], or the set presumed when none is measured:
     /// from the kind, or only the host-side set for a HID++ 1.0 device, whose
     /// DPI or lighting control would have no effect (#2161).

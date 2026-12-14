@@ -2,13 +2,12 @@
 //! and previews it without writing the device's haptic configuration.
 use super::HapticsPanel;
 use crate::state::{AppState, DeviceKey};
-use crate::ui::components::control_button;
-use crate::ui::section::section_label;
+use crate::ui::components::{PanelCard, control_button};
 use crate::ui::theme::{self, SelectableStyle as _, Typography as _};
 use crate::windows::settings::{SettingsPage, open_at};
 use gpui::{
     App, Context, InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, div,
-    prelude::FluentBuilder as _, rems,
+    prelude::FluentBuilder as _,
 };
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{Disableable as _, Selectable as _, button::ButtonGroup, h_flex, v_flex};
@@ -110,7 +109,13 @@ impl HapticsPanel {
         } else {
             None
         };
-        let mut body = heading(hint, pal);
+        let mut body = v_flex()
+            .debug_selector(|| "notification-patterns".into())
+            .w_full()
+            .gap_3()
+            .when_some(hint, |panel, text| {
+                panel.child(div().text_caption().text_color(pal.text_muted).child(text))
+            });
         for alert in ALERTS {
             let current = rules.feedback(alert);
             let default = defaults.feedback(alert);
@@ -130,7 +135,7 @@ impl HapticsPanel {
             );
             body = body.child(pattern_row(name, choices, test));
         }
-        Some(body.into_any_element())
+        Some(notification_card(body).into_any_element())
     }
 }
 
@@ -148,29 +153,17 @@ fn mode_choices(key: &DeviceKey, alert: Alert, current: Feedback, cx: &App) -> B
         }))
 }
 
-fn heading(hint: Option<SharedString>, pal: theme::Palette) -> gpui::Div {
-    v_flex()
-        .debug_selector(|| "notification-patterns".into())
-        .min_w_0()
-        .flex_basis(rems(26.))
-        .flex_grow(1.)
-        .gap_2()
-        .child(
-            h_flex()
-                .w_full()
-                .justify_between()
-                .gap_2()
-                .child(section_label(tr!("alerts.device_title"), pal))
-                .child(
-                    control_button("haptics-settings")
-                        .ghost()
-                        .label(tr!("alerts.manage"))
-                        .on_click(|_, _, cx| open_at(SettingsPage::Notifications, cx)),
-                ),
-        )
-        .when_some(hint, |panel, text| {
-            panel.child(div().text_caption().text_color(pal.text_muted).child(text))
-        })
+fn notification_card(body: gpui::Div) -> PanelCard {
+    let settings = control_button("haptics-settings")
+        .ghost()
+        .label(tr!("alerts.manage"))
+        .on_click(|_, _, cx| open_at(SettingsPage::Notifications, cx));
+    PanelCard::new(
+        tr!("alerts.device_title"),
+        gpui_kit::component::Icon::empty().path("action-icons/bell.svg"),
+        body,
+    )
+    .title_suffix(h_flex().flex_1().justify_end().child(settings))
 }
 
 fn row_label(

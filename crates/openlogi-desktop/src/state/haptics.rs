@@ -25,8 +25,7 @@ impl AppState {
     #[must_use]
     pub fn current_haptics_supported(&self) -> bool {
         self.current_record()
-            .and_then(|record| record.capabilities)
-            .is_some_and(|capabilities| capabilities.haptic_feedback)
+            .is_some_and(DeviceRecord::supports_haptics)
     }
 
     /// The persisted haptic settings for the active device, or `None` when

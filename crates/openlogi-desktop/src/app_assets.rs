@@ -13,6 +13,9 @@ use openlogi_ui::action_icons::ActionIcons;
 /// Asset path [`AppAssets`] resolves to the embedded app logo.
 pub const LOGO: &str = "openlogi.png";
 
+/// Outline of a vibrating mouse used in device navigation and its settings.
+pub const HAPTICS_ICON: &str = "device-icons/haptics.svg";
+
 /// The 512×512 export of the app icon, embedded into the binary.
 ///
 /// Not the 1024×1024 master: GPUI draws an image by sampling its
@@ -33,6 +36,11 @@ impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path == LOGO {
             return Ok(Some(Cow::Borrowed(LOGO_BYTES)));
+        }
+        if path == HAPTICS_ICON {
+            return Ok(Some(Cow::Borrowed(include_bytes!(
+                "features/haptics/haptics.svg"
+            ))));
         }
         if let Some(bytes) = ActionIcons.load(path)? {
             return Ok(Some(bytes));
@@ -59,6 +67,7 @@ mod tests {
             "icons/check.svg",
             "icons/chevron-down.svg",
             crate::features::audio::AUDIO_ICON,
+            HAPTICS_ICON,
         ] {
             let bytes = AppAssets.load(path).unwrap().unwrap();
             assert!(

@@ -20,13 +20,13 @@ use crate::features::action_ring::ActionRingPanel;
 use crate::features::audio::AudioPanel;
 use crate::features::camera::controls::{CameraControlsPanel, CameraPanelPart};
 use crate::features::camera::preview::CameraPreview;
+use crate::features::haptics::HapticsPanel;
 use crate::features::keyboard::disable_keys::DisableKeysPanel;
 use crate::features::keyboard::function_row::FunctionRowView;
 use crate::features::lighting::keyboard_rgb::LightingPanel;
 use crate::features::lighting::standalone::LightPanel;
 use crate::features::mouse::view::MouseModelView;
 use crate::features::pointer::dpi::DpiPanel;
-use crate::features::pointer::haptics::HapticsPanel;
 use crate::features::pointer::momentum::{MomentumPanel, MomentumScope};
 use crate::features::pointer::smartshift::SmartShiftPanel;
 use crate::features::profiles::{AppCatalogPicker, ProfileIconCache};
@@ -84,6 +84,8 @@ enum DetailTab {
     Keys,
     /// Pointer tuning — DPI and presets.
     Pointer,
+    /// Haptic motor, intensity, power saving and notification patterns.
+    Haptics,
     /// RGB lighting — color, brightness, on/off.
     Lighting,
     /// Live webcam preview (UVC cameras only).
@@ -184,6 +186,9 @@ impl DetailTab {
         {
             tabs.push(Self::Pointer);
         }
+        if record.supports_haptics() {
+            tabs.push(Self::Haptics);
+        }
         if caps.lighting {
             tabs.push(Self::Lighting);
         }
@@ -214,6 +219,7 @@ impl DetailTab {
             // binds globally, and a profile selector there would mislead.
             Self::Keys => state.current_keypad().is_some(),
             Self::Pointer
+            | Self::Haptics
             | Self::Lighting
             | Self::Camera
             | Self::Light
@@ -228,6 +234,7 @@ impl DetailTab {
             Self::ActionsRing => tr!("action_ring.actions_ring"),
             Self::Keys => tr!("device.keys"),
             Self::Pointer => tr!("device.pointer"),
+            Self::Haptics => tr!("pointer.haptic_feedback"),
             Self::Lighting | Self::Light => tr!("device.lighting"),
             Self::Camera => tr!("camera.camera"),
             Self::Audio => tr!("device.audio"),

@@ -2176,11 +2176,48 @@ fn a_gaming_keyboard_gets_no_keys_or_mouse_tabs() {
     assert!(tabs.contains(&DetailTab::Lighting));
 }
 
+#[test]
+fn haptics_tab_follows_the_motor_capability_independently_of_the_panel() {
+    let mut caps = Capabilities {
+        pointer: true,
+        buttons: true,
+        haptic_panel: true,
+        ..Capabilities::default()
+    };
+    let tabs = |caps| DetailTab::tabs_for(&record(DeviceKind::Mouse, caps));
+    assert!(!tabs(None).contains(&DetailTab::Haptics));
+    assert!(!tabs(Some(caps)).contains(&DetailTab::Haptics));
+    caps.haptic_feedback = true;
+    assert_eq!(
+        tabs(Some(caps)),
+        vec![
+            DetailTab::Buttons,
+            DetailTab::ActionsRing,
+            DetailTab::Pointer,
+            DetailTab::Haptics,
+            DetailTab::Device
+        ]
+    );
+    caps.haptic_panel = false;
+    assert!(tabs(Some(caps)).contains(&DetailTab::Haptics));
+    let only_motor = record(
+        DeviceKind::Unknown,
+        Some(Capabilities {
+            haptic_feedback: true,
+            ..Capabilities::default()
+        }),
+    );
+    assert_eq!(
+        DetailTab::tabs_for(&only_motor),
+        vec![DetailTab::Haptics, DetailTab::Device]
+    );
+}
+
 #[gpui::test]
-fn haptics_card_follows_the_mouse_capability(cx: &mut gpui::TestAppContext) {
+fn haptics_tab_opens_separately_between_pointer_and_device(cx: &mut gpui::TestAppContext) {
     use crate::services::i18n::LOCALE_LOCK;
     use crate::state::tests::direct_inventory;
-    use gpui::{px, size};
+    use gpui::{Modifiers, px, size};
     let _guard = LOCALE_LOCK.lock().unwrap();
     let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
     inventory.paired[0]
@@ -2188,17 +2225,28 @@ fn haptics_card_follows_the_mouse_capability(cx: &mut gpui::TestAppContext) {
         .as_mut()
         .unwrap()
         .haptic_feedback = true;
-    let (view, cx) = open_device_detail(cx, inventory, openlogi_core::config::Config::ephemeral());
+    let (_view, cx) = open_device_detail(cx, inventory, openlogi_core::config::Config::ephemeral());
+    rust_i18n::set_locale("zh-CN");
     cx.simulate_resize(size(px(920.), px(760.)));
-    cx.update(|window, cx| {
-        view.update(cx, |state, cx| {
-            state.active_tab = DetailTab::Pointer;
-            cx.notify();
-        });
-        window.draw(cx).clear(cx);
-    });
-    let card = cx
-        .debug_bounds("haptics-panel")
-        .expect("Pointer haptic controls");
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    let [pointer, haptics, device] = [
+        "detail-navigation-Pointer",
+        "detail-navigation-Haptics",
+        "detail-navigation-Device",
+    ]
+    .map(|id| cx.debug_bounds(id).expect("navigation tab"));
+    assert!(pointer.bottom() <= haptics.top() && haptics.bottom() <= device.top());
+    cx.simulate_click(pointer.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("haptics-panel").is_none());
+    cx.simulate_click(haptics.center(), Modifiers::none());
+    cx.run_until_parked();
+    let card = cx.debug_bounds("haptics-panel").expect("haptic controls");
     assert!(card.size.width > px(0.) && card.right() <= px(920.));
+    #[cfg(target_os = "windows")]
+    assert!(cx.debug_bounds("notification-patterns").is_some());
+    cx.simulate_click(device.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("haptics-panel").is_none());
+    rust_i18n::set_locale("en");
 }

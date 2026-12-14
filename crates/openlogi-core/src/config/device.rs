@@ -16,7 +16,7 @@ use crate::binding::{
     Action, ActionRingConfig, Binding, ButtonId, GKeyProfile, GestureDirection, KeypadPage,
 };
 use crate::device::{Capabilities, DeviceKind, DeviceModelInfo, LightCapabilities};
-use crate::hid::{DisableKeysMask, Dpi, PointerSpeed, ReportRate};
+use crate::hid::{DisableKeysMask, Dpi, HapticSettings, PointerSpeed, ReportRate};
 
 /// A known key controlled by HID++ `0x4521 DisableKeys`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -413,6 +413,13 @@ pub struct DeviceConfig {
     /// keyboard.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub g_key_profile_names: BTreeMap<GKeyProfile, String>,
+    /// Haptic feedback (HID++ `0x19b0`): the firmware engine, battery-saving
+    /// haptics, and the intensity. Device-wide, so not a link override. The
+    /// agent writes it when a reload changes it and re-applies it when the
+    /// device reconnects, like [`Self::fn_lock`]. `None` means "never set —
+    /// leave the device's haptics alone".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub haptics: Option<HapticSettings>,
 }
 
 impl DeviceConfig {
@@ -527,6 +534,7 @@ impl Default for DeviceConfig {
             g_key_owner: GKeyOwner::Keyboard,
             gaming_key_mode: GamingKeyMode::Profiles,
             g_key_profile_names: BTreeMap::new(),
+            haptics: None,
         }
     }
 }
@@ -703,6 +711,7 @@ struct RawDeviceConfig {
     gaming_key_mode: GamingKeyMode,
     #[serde(default)]
     g_key_profile_names: BTreeMap<GKeyProfile, String>,
+    haptics: Option<HapticSettings>,
     #[serde(default = "default_true")]
     enabled: bool,
     #[serde(default)]
@@ -777,6 +786,7 @@ impl From<RawDeviceConfig> for DeviceConfig {
             g_key_owner: raw.g_key_owner,
             gaming_key_mode: raw.gaming_key_mode,
             g_key_profile_names: raw.g_key_profile_names,
+            haptics: raw.haptics,
         }
     }
 }

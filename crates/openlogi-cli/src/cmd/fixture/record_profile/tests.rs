@@ -10,8 +10,9 @@ use openlogi_core::device::DeviceInventory;
 use openlogi_core::hid::{
     BacklightChange, BacklightControls, BacklightMode, BacklightState, BacklightStatus,
     DisableKeysMask, DisableKeysState, Dpi, DpiInfo, EasySwitchHosts, EasySwitchSlot, FnLockState,
-    ForceSensingInfo, HostConnection, LightCommand, PasskeyMethod, PointerSpeed, ReceiverSelector,
-    ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus,
+    ForceSensingInfo, HapticReading, HapticSettings, HostConnection, LightCommand, PasskeyMethod,
+    PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode, SidetoneLevel,
+    SmartShiftStatus,
 };
 use openlogi_fixture::{
     CANONICAL_DEVICE_PROFILE_JSON, SyntheticIdentityKind, classify_synthetic_identity_bytes,
@@ -49,6 +50,7 @@ enum ReadFamily {
     ForceSensing,
     DisableKeys,
     Sidetone,
+    Haptics,
 }
 
 #[derive(Clone)]
@@ -225,6 +227,27 @@ impl Agent for TestAgent {
         _speed: PointerSpeed,
     ) -> Result<PointerSpeed, WriteError> {
         unreachable!("profile capture must never write the pointer speed")
+    }
+    async fn read_haptics(
+        self,
+        _: TarpcContext,
+        route: DeviceRoute,
+    ) -> Result<HapticReading, WriteError> {
+        self.read(
+            ReadFamily::Haptics,
+            &route,
+            |settings| &settings.haptics,
+            0x19b0,
+        )
+    }
+    async fn set_haptics(
+        self,
+        _: TarpcContext,
+        _route: DeviceRoute,
+        _settings: HapticSettings,
+        _preview: bool,
+    ) -> Result<HapticSettings, WriteError> {
+        unreachable!("profile capture must never write haptics")
     }
     async fn set_backlight(
         self,
@@ -451,6 +474,14 @@ impl Agent for TestAgent {
         unreachable!("profile capture must never pair a computer")
     }
 
+    async fn notify_codex(
+        self,
+        _: TarpcContext,
+        _: openlogi_ipc::HapticPattern,
+    ) -> Result<(), openlogi_ipc::HapticNotificationError> {
+        unreachable!("profile capture is read-only")
+    }
+
     async fn notify_haptic(
         self,
         _: TarpcContext,
@@ -674,6 +705,7 @@ fn assert_receiver_capture_observations(inspection: &TestAgent) {
             ReadFamily::Wheel,
             // A mouse has no `0x1982`, so no backlight read is issued.
             ReadFamily::EasySwitch,
+            ReadFamily::Haptics,
             ReadFamily::Smartshift,
             ReadFamily::DisableKeys,
             ReadFamily::EasySwitch,

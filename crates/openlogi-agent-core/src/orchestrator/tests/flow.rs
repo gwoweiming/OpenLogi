@@ -9,7 +9,8 @@ fn a_reload_hands_flow_the_new_configuration() {
 
     let mut config = Config::default();
     config.flow.require_modifier = true;
-    orch.reload_config(config.clone());
+    let _ = orch.reload_config(config.clone());
+
     assert_eq!(*orch.shared.flow.current_config(), config.flow);
 }
 

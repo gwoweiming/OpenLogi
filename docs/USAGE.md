@@ -140,9 +140,24 @@ With the agent running and one online device reporting haptic feedback
 two for a request that needs attention.
 
 ```sh
+openlogi haptic play tick
+openlogi haptic play confirm
 openlogi api haptic --count 1
 openlogi api haptic --count 2
 ```
+
+In **Pointer → Haptics**, adjust intensity, power saving and the engine
+switch for each supported mouse. Release the slider to preview your
+selection. Muting the engine or setting intensity to zero also silences
+the ring and notification pulses. Run `openlogi diag haptics` without
+options to inspect the device. The diagnostic write flags affect hardware
+directly and do not save preferences.
+
+On Windows, open **Settings → Notifications & haptics** to opt into
+[notification rules](CONFIGURATION.md#notification-rules). This runs in
+the agent. The mouse controls and hardware support in this fork build on
+[OpenLogi #1992](https://github.com/AprilNEA/OpenLogi/pull/1992) and
+[#1998](https://github.com/AprilNEA/OpenLogi/pull/1998).
 
 The agent leaves the device's haptic settings alone. A double starts its
 265 ms pause after the first acknowledgement. The agent releases the
@@ -163,6 +178,11 @@ absolute path to the CLI if it is outside the hook's search path.
         { "type": "command", "command": "openlogi api haptic --codex-hook", "async": true, "timeout": 5 }
       ] }
     ],
+    "PreToolUse": [
+      { "matcher": "^request_user_input(_async)?$", "hooks": [
+        { "type": "command", "command": "openlogi api haptic --codex-hook", "async": true, "timeout": 5 }
+      ] }
+    ],
     "PermissionRequest": [
       { "hooks": [
         { "type": "command", "command": "openlogi api haptic --codex-hook", "async": true, "timeout": 5 }
@@ -172,7 +192,9 @@ absolute path to the CLI if it is outside the hook's search path.
 }
 ```
 
-In hook mode a top-level `Stop` requests one pulse. Continued stops,
+In hook mode a top-level `Stop` requests one pulse. A matching
+`PreToolUse` requests two for a structured question card. Questions in
+ordinary chat text do not trigger this rule. Continued stops,
 subagent events and malformed input are ignored. A `PermissionRequest`
 can also arrive before automatic review. To avoid a false alert, the CLI
 only requests two pulses when the current turn names `user` as its

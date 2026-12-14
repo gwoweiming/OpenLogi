@@ -214,7 +214,8 @@ async fn settled_keyboard() -> (Orchestrator, Keyboard, DeviceInventory) {
     let shared = orchestrator.shared();
     let mut config = Config::default();
     config.set_disabled_keys("unit:01020304", BTreeSet::from([DisableKey::CapsLock]));
-    orchestrator.reload_config(config);
+    let _ = orchestrator.reload_config(config);
+
     tokio::time::timeout(
         std::time::Duration::from_secs(2),
         keyboard.write_notice.notified(),
@@ -495,9 +496,11 @@ async fn retired_policy_cannot_be_recovered_by_late_manual_cancellation() {
             "opt-out" => {
                 let mut config = orchestrator.config.clone();
                 config.set_device_enabled("unit:01020304", false);
-                orchestrator.reload_config(config);
+                let _ = orchestrator.reload_config(config);
             }
-            _ => orchestrator.reload_config(Config::default()),
+            _ => {
+                let _ = orchestrator.reload_config(Config::default());
+            }
         }
         first.abort();
         assert!(first.await.expect_err("cancelled").is_cancelled());
@@ -818,7 +821,8 @@ async fn offline_reload_invalidates_queued_policy_without_replacement() {
         } else {
             config.clear_disabled_keys(&key);
         }
-        orchestrator.reload_config(config);
+        let _ = orchestrator.reload_config(config);
+
         drop(lease);
         finish(old).await;
         assert!(shared.reapply_disabled_keys(&keyboard.route).is_none());
@@ -847,7 +851,7 @@ async fn retiring_an_unmanaged_route_or_opting_out_invalidates_a_queued_manual_w
         if opt_out {
             let mut config = Config::default();
             config.set_device_enabled(&key, false);
-            orchestrator.reload_config(config);
+            let _ = orchestrator.reload_config(config);
         } else {
             orchestrator.refresh_inventory(&[], &[], false);
         }
@@ -965,13 +969,15 @@ async fn adopting_a_route_applies_changed_policy_without_another_inventory_pass(
         .disabled_keys_order
         .policy(&route)
         .expect("old policy");
-    orchestrator.reload_config(config.clone());
+    let _ = orchestrator.reload_config(config.clone());
+
     assert!(
         before_adoption.is_current(),
         "unchanged adoption is not a new intent"
     );
     config.set_disabled_keys(canonical.as_str(), BTreeSet::new());
-    orchestrator.reload_config(config.clone());
+    let _ = orchestrator.reload_config(config.clone());
+
     let (policy, ticket) = shared.disabled_keys_order.policy(&route).expect("policy");
     assert_eq!(policy, Some(DisableKeysMask::EMPTY));
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -991,7 +997,8 @@ async fn adopting_a_route_applies_changed_policy_without_another_inventory_pass(
     let mut manual = std::pin::pin!(shared.set_disable_keys(&route, DisableKeysMask::CAPS_LOCK));
     assert!(futures_lite::future::poll_once(&mut manual).await.is_none());
     config.set_device_enabled(canonical.as_str(), false);
-    orchestrator.reload_config(config);
+    let _ = orchestrator.reload_config(config);
+
     drop(lease);
     assert_eq!(
         manual.await.expect_err("canonical device opted out"),

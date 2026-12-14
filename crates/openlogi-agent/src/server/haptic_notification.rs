@@ -3,14 +3,14 @@
 
 use std::time::{Duration, Instant};
 
-use openlogi_hid::{DeviceRoute, HapticWaveform};
+use openlogi_hid::{DeviceRoute, HapticWaveform, HidppOperation};
 use openlogi_ipc::{
     AgentSnapshot, HapticNotificationError as Error, HapticPattern, InventoryHealth,
 };
 use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
 
-use super::{AgentServer, HapticBreaker, PLAY_BUDGET, PlayOutcome, play_once};
+use super::{AgentServer, HapticBreaker, PLAY_BUDGET, PlayOutcome};
 
 const GAP: Duration = Duration::from_millis(265);
 
@@ -51,12 +51,29 @@ pub(super) async fn notify(server: &AgentServer, pattern: HapticPattern) -> Resu
         if target(&server.observable.snapshot())? != route {
             return Err(Error::Unavailable);
         }
-        play_once(&server.shared, &route, HapticWaveform::DampStateChange)
+        let waveform = if pattern == HapticPattern::Tick {
+            HapticWaveform::SubtleCollision
+        } else {
+            HapticWaveform::DampStateChange
+        };
+        let expected = &route;
+        let sent = server
+            .shared
+            .device(&route)
+            .run(HidppOperation::PlayHaptic, |channel| async move {
+                openlogi_hid::play_notification_on(&channel, waveform, || {
+                    !server.ring_haptics.sessions().paused
+                        && !server.action_ring.is_showing()
+                        && target(&server.observable.snapshot()).as_ref() == Ok(expected)
+                })
+                .await
+            })
             .await
             .map_err(|error| {
-                tracing::debug!(%error, "haptic notification failed");
+                tracing::debug!(%error,"haptic notification failed");
                 Error::Failed
-            })
+            })?;
+        if sent { Ok(()) } else { Err(Error::Busy) }
     })
     .await
 }

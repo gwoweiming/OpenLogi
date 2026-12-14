@@ -122,6 +122,8 @@ fn spawn_ipc_server(
         inputs.dispatcher.clone(),
         backlight_overlay,
     );
+    #[cfg(target_os = "windows")]
+    tokio::spawn(server::windows_notifications::run(server.clone()));
     tokio::spawn(server::run(server.clone()));
     (server, demand)
 }

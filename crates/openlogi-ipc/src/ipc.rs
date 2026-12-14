@@ -20,9 +20,9 @@ use openlogi_core::device::{
 };
 use openlogi_core::hid::{
     BacklightChange, BacklightState, DeviceRoute, DisableKeysMask, DisableKeysState, Dpi, DpiInfo,
-    EasySwitchHosts, FnLockState, ForceSensingInfo, LightCommand, OnboardState, PairingError,
-    PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate, ReportRateInfo, ScrollWheelMode,
-    SidetoneLevel, SmartShiftStatus, WriteError,
+    EasySwitchHosts, FnLockState, ForceSensingInfo, HapticReading, HapticSettings, LightCommand,
+    OnboardState, PairingError, PasskeyMethod, PointerSpeed, ReceiverSelector, ReportRate,
+    ReportRateInfo, ScrollWheelMode, SidetoneLevel, SmartShiftStatus, WriteError,
 };
 use serde::{Deserialize, Serialize};
 pub use succession::Identity;
@@ -195,6 +195,8 @@ pub use succession::Identity;
 ///      them — a device's move to another Easy-Switch channel, bound to a
 ///      button or an Actions Ring slot.
 /// v47: `Agent::notify_haptic` appended for bounded feedback from local clients.
+///      Device haptic settings, read/write operations and intensity errors appended.
+///      Codex events have a separate source gate via `notify_codex`.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -945,6 +947,8 @@ pub enum HapticPattern {
     Single,
     /// Two pulses separated by a short pause.
     Double,
+    /// One subtle collision pulse.
+    Tick,
 }
 
 /// Why the agent could not confirm the complete notification.
@@ -1288,4 +1292,21 @@ pub trait Agent {
     async fn action_ring_unhover(session_id: u64) -> Result<(), ActionRingCommandError>;
     /// Notify the sole online haptic device without changing its configuration.
     async fn notify_haptic(pattern: HapticPattern) -> Result<(), HapticNotificationError>;
+    /// Read the haptic feedback settings of the device on `route` (HID++
+    /// `0x19b0`), the intensities it accepts, and its factory intensity.
+    async fn read_haptics(route: DeviceRoute) -> Result<HapticReading, WriteError>;
+    /// Write the haptic feedback settings of the device on `route` now and
+    /// answer with what it reports after the write. An intensity the device
+    /// does not accept is refused with
+    /// [`WriteError::HapticIntensityUnsupported`] before anything is
+    /// written. With `preview`, the device then plays one short waveform at
+    /// the new settings, unless they are silent; a preview that does not
+    /// play does not fail the write.
+    async fn set_haptics(
+        route: DeviceRoute,
+        settings: HapticSettings,
+        preview: bool,
+    ) -> Result<HapticSettings, WriteError>;
+    /// Dispatch a Codex hook only when that source is selected.
+    async fn notify_codex(pattern: HapticPattern) -> Result<(), HapticNotificationError>;
 }

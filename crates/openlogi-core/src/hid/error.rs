@@ -272,6 +272,15 @@ pub enum WriteError {
         /// Number of host channels the device reports.
         host_count: u8,
     },
+    /// A haptic write asked for an intensity outside the levels the
+    /// device's `0x19b0` capabilities accept.
+    ///
+    /// Nothing was written. Appended last — variant order is wire format.
+    #[error("device does not accept haptic intensity {requested}%")]
+    HapticIntensityUnsupported {
+        /// The intensity percentage that was refused.
+        requested: u8,
+    },
 }
 
 /// HID++ operation being performed when a device write/read failed.
@@ -365,6 +374,12 @@ pub enum HidppOperation {
     /// Write the `0x8300` sidetone level. Appended last — variant order is
     /// wire format.
     WriteSidetone,
+    /// Read the `0x19b0` haptic capabilities, configuration, and status.
+    /// Appended last — variant order is wire format.
+    ReadHaptics,
+    /// Write the `0x19b0` haptic configuration. Appended last — variant
+    /// order is wire format.
+    WriteHaptics,
 }
 
 /// HID++ feature error kind in a serializable wire-safe form.

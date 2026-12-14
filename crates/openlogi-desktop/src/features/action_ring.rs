@@ -11,7 +11,7 @@ use gpui::{
 };
 use gpui_kit::base::Button as BaseButton;
 use gpui_kit::component::{
-    Icon, IconName, Selectable as _,
+    Disableable as _, Icon, IconName, Selectable as _,
     button::{Button, ButtonGroup},
     h_flex,
     input::InputState,
@@ -211,6 +211,7 @@ fn ring_switches(
                 tr!("action_ring.action_ring_haptic_description"),
                 Toggle::new("ring-haptics-toggle")
                     .selected(ring.haptics)
+                    .disabled(AppState::try_read(cx).is_some_and(AppState::current_haptics_silenced))
                     .on_change(|haptics, _, cx| {
                         AppState::apply(cx, |state| state.commit_action_ring_haptics(*haptics));
                     }),

@@ -12,6 +12,22 @@ use openlogi_core::config::{
 use openlogi_core::update_feed::UpdateChannel;
 
 impl AppState {
+    /// Persist a notification preference and reload the agent after a successful save.
+    #[cfg(target_os = "windows")]
+    pub fn commit_notification_haptics(
+        &mut self,
+        change: impl FnOnce(&mut openlogi_core::config::notification_haptics::NotificationHaptics),
+    ) -> StateEvents {
+        let mut rules = self.config.app_settings.notification_haptics.clone();
+        change(&mut rules);
+        if rules != self.config.app_settings.notification_haptics {
+            self.config
+                .edit(|config| config.app_settings.notification_haptics = rules);
+            self.persist_and_reload("notification haptics");
+        }
+        StateEvent::SettingsChanged.into()
+    }
+
     /// App-wide settings backing the Settings window (launch-at-login,
     /// update check). Read-only view; mutate via the `commit_*` methods below
     /// so the change is persisted.

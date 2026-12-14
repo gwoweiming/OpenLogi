@@ -45,7 +45,8 @@ use std::time::{Duration, Instant};
 
 use openlogi_core::hid::{
     BacklightState, DeviceRoute, DisableKeysState, Dpi, EasySwitchHosts, FnLockState,
-    ForceSensingInfo, LightCommand, PointerSpeed, ReportRateInfo, SidetoneLevel, WriteError,
+    ForceSensingInfo, HapticSettings, LightCommand, PointerSpeed, ReportRateInfo, SidetoneLevel,
+    WriteError,
 };
 use openlogi_ipc::client::{self, ConnectError};
 use openlogi_ipc::{
@@ -73,11 +74,11 @@ pub use request::PollEventMonitor;
 pub use request::{
     CancelFlowPairing, CancelPairing, Command, ConfirmFlowPairing, LoadConfig, PairDevice,
     PairFlowPeer, ReadBacklight, ReadDisableKeys, ReadDpi, ReadEasySwitchHosts, ReadFnLock,
-    ReadForceSensing, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone, ReadSmartShift,
-    ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt, RetryConnection, SetBacklight,
-    SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetLight, SetLightManualPower, SetLighting,
-    SetPointerSpeed, SetReportRate, SetSidetone, SetSmartShift, StartFlowPairing, StartPairing,
-    StopFlowPairing, UnpairDevice,
+    ReadForceSensing, ReadHaptics, ReadOnboard, ReadPointerSpeed, ReadReportRate, ReadSidetone,
+    ReadSmartShift, ReloadConfig, RenameEasySwitchHost, RequestAccessibilityPrompt,
+    RetryConnection, SetBacklight, SetDisableKeys, SetDpi, SetFnLock, SetForceSensing, SetHaptics,
+    SetLight, SetLightManualPower, SetLighting, SetPointerSpeed, SetReportRate, SetSidetone,
+    SetSmartShift, StartFlowPairing, StartPairing, StopFlowPairing, UnpairDevice,
 };
 
 /// Complete identity of one Disable Keys write/reload transaction.
@@ -168,6 +169,17 @@ pub enum GuiUpdate {
         key: DeviceKey,
         /// The echoed state, or why the write did not land.
         result: Result<FnLockState, WriteError>,
+    },
+    /// What a device reports after a haptic-settings write the GUI asked
+    /// for: the settings it took, or the typed refusal. Answers
+    /// [`SetHaptics`].
+    HapticsWritten {
+        /// The device that was written.
+        key: DeviceKey,
+        /// Which write this answers: [`SetHaptics::write`].
+        write: u64,
+        /// The echoed settings, or why the write did not land.
+        result: Result<HapticSettings, WriteError>,
     },
     /// What a mouse reports after a report-rate write the GUI asked for: the
     /// rate it took, or the typed refusal. Answers [`SetReportRate`].

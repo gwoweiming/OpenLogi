@@ -1,0 +1,284 @@
+//! Windows toast integration. Hold no notification text across await points.
+//! Use an event as a wakeup, with bounded reconciliation for missed callbacks.
+mod policy;
+
+use super::{AgentServer, haptic_notification};
+use openlogi_core::config::notification_haptics::NotificationHaptics;
+use openlogi_ipc::HapticPattern;
+use policy::Cooldown;
+use std::collections::HashSet;
+use std::time::{Duration, Instant, SystemTime};
+use tokio::sync::Notify;
+use tokio::time::{sleep, timeout};
+use windows::Foundation::TypedEventHandler;
+use windows::UI::Notifications::{
+    Management::{
+        UserNotificationListener as Listener, UserNotificationListenerAccessStatus as Access,
+    },
+    NotificationKinds, ToastNotificationManager, ToastNotificationMode, UserNotification,
+    UserNotificationChangedEventArgs,
+};
+use windows::Win32::UI::Shell::{QUNS_ACCEPTS_NOTIFICATIONS, SHQueryUserNotificationState};
+
+const RESCAN: Duration = Duration::from_secs(3);
+
+/// Windows focus assist, presentation, screen lock, games and full-screen windows.
+pub(super) fn interruptible() -> bool {
+    #[expect(
+        unsafe_code,
+        reason = "read the shell's notification state without changing it"
+    )]
+    // SAFETY: the projection allocates the out parameter and returns an owned enum.
+    let available = unsafe { SHQueryUserNotificationState() };
+    available == Ok(QUNS_ACCEPTS_NOTIFICATIONS)
+        && ToastNotificationManager::GetDefault()
+            .and_then(|m| m.NotificationMode())
+            .is_ok_and(|m| m == ToastNotificationMode::Unrestricted)
+}
+
+fn now_ticks() -> i64 {
+    // WinRT DateTime uses 100 ns ticks since 1601.
+    let ticks = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() / 100);
+    i64::try_from(ticks).unwrap_or_default() + 116_444_736_000_000_000
+}
+
+/// Suppress pre-existing notifications, repeated snapshots and late alerts after sleep.
+struct Seen {
+    since: i64,
+    recent: HashSet<(u32, i64)>,
+}
+
+impl Seen {
+    fn new(since: i64) -> Self {
+        Self {
+            since,
+            recent: HashSet::new(),
+        }
+    }
+    fn fresh(&mut self, id: u32, created: i64, now: i64) -> bool {
+        created > self.since
+            && (0..=50_000_000).contains(&(now.saturating_sub(created)))
+            && self.recent.insert((id, created))
+    }
+}
+
+struct Subscription {
+    api: Listener,
+    wake: std::sync::Arc<Notify>,
+    token: Option<i64>,
+    seen: Seen,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if let Some(token) = self.token.take() {
+            let _ = self.api.RemoveNotificationChanged(token);
+        }
+    }
+}
+
+impl Subscription {
+    fn start() -> Option<Self> {
+        let api = Listener::Current().ok()?;
+        if api.GetAccessStatus().ok()? != Access::Allowed {
+            return None;
+        }
+        let seen = Seen::new(now_ticks());
+        let wake = std::sync::Arc::new(Notify::new());
+        let sender = wake.clone();
+        let handler =
+            TypedEventHandler::<Listener, UserNotificationChangedEventArgs>::new(move |_, _| {
+                sender.notify_one();
+                Ok(())
+            });
+        let token = api.NotificationChanged(&handler).ok();
+        Some(Self {
+            api,
+            wake,
+            token,
+            seen,
+        })
+    }
+
+    async fn scan(
+        &mut self,
+        rules: &NotificationHaptics,
+        gate: &mut Cooldown,
+    ) -> Option<Vec<HapticPattern>> {
+        if self.api.GetAccessStatus().ok()? != Access::Allowed {
+            return None;
+        }
+        let toasts = self
+            .api
+            .GetNotificationsAsync(NotificationKinds::Toast)
+            .ok()?
+            .await
+            .ok()?;
+        let now = now_ticks();
+        self.seen
+            .recent
+            .retain(|(_, t)| now.saturating_sub(*t) <= 50_000_000);
+        let mut patterns = Vec::new();
+        for item in toasts {
+            let (Ok(id), Ok(when)) = (item.Id(), item.CreationTime()) else {
+                continue;
+            };
+            if !self.seen.fresh(id, when.UniversalTime, now) || !interruptible() {
+                continue;
+            }
+            if let Some((app, pattern)) = classify(&item, rules)
+                && gate.admit(app, Instant::now())
+            {
+                patterns.push(pattern);
+            }
+        }
+        Some(patterns)
+    }
+}
+
+fn classify(
+    item: &UserNotification,
+    rules: &NotificationHaptics,
+) -> Option<(String, HapticPattern)> {
+    let app = item.AppInfo().ok()?;
+    let id = app.AppUserModelId().unwrap_or_default().to_string_lossy();
+    let name = app
+        .DisplayInfo()
+        .and_then(|d| d.DisplayName())
+        .unwrap_or_default()
+        .to_string_lossy();
+    let source = policy::source(&id, &name, rules)?;
+    let mut text = String::new();
+    if source.needs_text(rules) {
+        let binding = item
+            .Notification()
+            .ok()?
+            .Visual()
+            .ok()?
+            .GetBinding(&"ToastGeneric".into())
+            .ok()?;
+        for field in binding.GetTextElements().ok()? {
+            text.push_str(&field.Text().ok()?.to_string_lossy());
+            text.push('\n');
+        }
+    }
+    let pattern = source.pattern(rules, &text)?;
+    Some((
+        if id.is_empty() { name } else { id }.to_ascii_lowercase(),
+        pattern,
+    ))
+}
+
+/// Start after the agent boots. Never request permission from a background thread.
+pub(crate) async fn run(server: AgentServer) {
+    let mut gate = Cooldown::default();
+    let mut listener: Option<Subscription> = None;
+    loop {
+        let rules = server
+            .orchestrator
+            .lock()
+            .await
+            .notification_haptics()
+            .clone();
+        if !rules.listens() {
+            listener = None;
+            sleep(Duration::from_secs(1)).await;
+            continue;
+        }
+        if listener.is_none() {
+            listener = Subscription::start();
+        }
+        let Some(sub) = listener.as_mut() else {
+            sleep(RESCAN).await;
+            continue;
+        };
+        // Some unpackaged Windows builds grant reads but do not expose callbacks.
+        let interval = if sub.token.is_some() {
+            RESCAN
+        } else {
+            Duration::from_millis(1100)
+        };
+        let _ = timeout(interval, sub.wake.notified()).await;
+        if *server.orchestrator.lock().await.notification_haptics() != rules {
+            continue;
+        }
+        let Ok(Some(patterns)) = timeout(RESCAN, sub.scan(&rules, &mut gate)).await else {
+            listener = None;
+            sleep(RESCAN).await;
+            continue;
+        };
+        // Never build up a queue of alerts while the mouse is busy.
+        for pattern in patterns.into_iter().take(2) {
+            if *server.orchestrator.lock().await.notification_haptics() != rules || !interruptible()
+            {
+                break;
+            }
+            let _ = haptic_notification::notify(&server, pattern).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_new_notices_and_distinct_updates_are_admitted() {
+        let mut seen = Seen::new(200);
+        assert!(!seen.fresh(1, 199, 201));
+        assert!(seen.fresh(1, 201, 202));
+        assert!(!seen.fresh(1, 201, 203));
+        assert!(seen.fresh(1, 203, 203));
+        assert!(!seen.fresh(2, 204, 60_000_204));
+        assert!(!seen.fresh(3, 250, 240));
+    }
+
+    #[tokio::test]
+    #[ignore = "post a fresh browser notification within 20 seconds of starting this test"]
+    async fn browser_toast_smoke() {
+        use openlogi_core::config::notification_haptics::Feedback;
+        let mut listener = Subscription::start().expect("Windows notification permission");
+        let mut gate = Cooldown::default();
+        let rules = NotificationHaptics {
+            windows: true,
+            browser: Feedback::Single,
+            ..Default::default()
+        };
+        assert!(
+            interruptible(),
+            "Windows is currently silencing notifications"
+        );
+        timeout(Duration::from_secs(20), async {
+            loop {
+                sleep(Duration::from_millis(1100)).await;
+                let patterns = listener
+                    .scan(&rules, &mut gate)
+                    .await
+                    .expect("enumerate notifications");
+                if patterns.contains(&HapticPattern::Single) {
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("no new browser toast");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a signed-in Windows desktop and notification access"]
+    async fn windows_listener_smoke() {
+        let listener = Subscription::start().expect("Windows notification permission");
+        let _snapshot = listener
+            .api
+            .GetNotificationsAsync(NotificationKinds::Toast)
+            .unwrap()
+            .await
+            .unwrap();
+        println!(
+            "Listener authorized. Change callback registered: {}. Shell available: {}",
+            listener.token.is_some(),
+            interruptible()
+        );
+    }
+}

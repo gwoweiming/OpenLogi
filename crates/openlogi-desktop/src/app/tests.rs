@@ -2175,3 +2175,30 @@ fn a_gaming_keyboard_gets_no_keys_or_mouse_tabs() {
     assert!(!tabs.contains(&DetailTab::Buttons) && !tabs.contains(&DetailTab::ActionsRing));
     assert!(tabs.contains(&DetailTab::Lighting));
 }
+
+#[gpui::test]
+fn haptics_card_follows_the_mouse_capability(cx: &mut gpui::TestAppContext) {
+    use crate::services::i18n::LOCALE_LOCK;
+    use crate::state::tests::direct_inventory;
+    use gpui::{px, size};
+    let _guard = LOCALE_LOCK.lock().unwrap();
+    let mut inventory = direct_inventory([0xa3, 0x93, 0xca, 0xe0]);
+    inventory.paired[0]
+        .capabilities
+        .as_mut()
+        .unwrap()
+        .haptic_feedback = true;
+    let (view, cx) = open_device_detail(cx, inventory, openlogi_core::config::Config::ephemeral());
+    cx.simulate_resize(size(px(920.), px(760.)));
+    cx.update(|window, cx| {
+        view.update(cx, |state, cx| {
+            state.active_tab = DetailTab::Pointer;
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+    let card = cx
+        .debug_bounds("haptics-panel")
+        .expect("Pointer haptic controls");
+    assert!(card.size.width > px(0.) && card.right() <= px(920.));
+}

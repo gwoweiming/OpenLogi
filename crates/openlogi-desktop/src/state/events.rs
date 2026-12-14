@@ -73,6 +73,8 @@ pub(crate) enum StateEvent {
     SidetoneChanged(DeviceKey),
     /// The device's press-force read landed or changed.
     ForceSensingChanged(DeviceKey),
+    /// The device's haptic settings or their read changed.
+    HapticsChanged(DeviceKey),
     /// The keyboard's backlight read landed or changed.
     BacklightChanged(DeviceKey),
     /// The device's Easy-Switch host read landed or changed.
@@ -119,6 +121,7 @@ impl StateEvent {
             | Self::PointerSpeedChanged(key)
             | Self::SidetoneChanged(key)
             | Self::ForceSensingChanged(key)
+            | Self::HapticsChanged(key)
             | Self::BacklightChanged(key)
             | Self::EasySwitchChanged(key)
             | Self::DisableKeysChanged(key)
@@ -280,6 +283,7 @@ impl AppState {
             | StateEvent::PointerSpeedChanged(_)
             | StateEvent::SidetoneChanged(_)
             | StateEvent::ForceSensingChanged(_)
+            | StateEvent::HapticsChanged(_)
             | StateEvent::BacklightChanged(_)
             | StateEvent::EasySwitchChanged(_)
             | StateEvent::DisableKeysChanged(_)

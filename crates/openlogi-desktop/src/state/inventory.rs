@@ -195,6 +195,7 @@ impl AppState {
         for key in &disable_keys_invalidated {
             self.invalidate_disable_keys(key);
         }
+        self.haptics_reconnected(&reconnected);
         let present: HashSet<_> = self
             .devices
             .records

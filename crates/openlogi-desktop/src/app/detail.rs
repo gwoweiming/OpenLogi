@@ -36,6 +36,7 @@ use crate::features::lighting::standalone::LightPanel;
 use crate::features::lighting::visual as light_visual;
 use crate::features::mouse::view::MouseModelView;
 use crate::features::pointer::dpi::DpiPanel;
+use crate::features::pointer::haptics::HapticsPanel;
 use crate::features::pointer::momentum::{MomentumPanel, confirm_turning_off_with_smooth_wheel};
 use crate::features::pointer::smartshift::SmartShiftPanel;
 use crate::features::profiles::{
@@ -111,6 +112,7 @@ pub(super) struct DetailPanels<'a> {
     pub dpi_panel: &'a gpui::Entity<DpiPanel>,
     pub smartshift_panel: &'a gpui::Entity<SmartShiftPanel>,
     pub momentum_panel: &'a gpui::Entity<MomentumPanel>,
+    pub haptics_panel: &'a gpui::Entity<HapticsPanel>,
     pub lighting_panel: &'a gpui::Entity<LightingPanel>,
     pub camera_preview: &'a gpui::Entity<CameraPreview>,
     pub camera_controls: &'a gpui::Entity<CameraControlsPanel>,
@@ -149,6 +151,7 @@ pub(super) fn detail_content(
             panels.dpi_panel,
             panels.smartshift_panel,
             panels.momentum_panel,
+            panels.haptics_panel,
             cx,
         )
         .into_any_element(),
@@ -431,6 +434,7 @@ fn pointer_tab(
     dpi_panel: &gpui::Entity<DpiPanel>,
     smartshift_panel: &gpui::Entity<SmartShiftPanel>,
     momentum_panel: &gpui::Entity<MomentumPanel>,
+    haptics_panel: &gpui::Entity<HapticsPanel>,
     cx: &mut Context<AppView>,
 ) -> impl IntoElement {
     let pal = theme::palette(cx);
@@ -464,6 +468,13 @@ fn pointer_tab(
                     .flex_1()
                     .child(scrolling_card(pal, cx)),
             )
+            .when(AppState::try_read(cx).is_some_and(AppState::current_haptics_supported), |grid| {
+                grid.child(pointer_grid_card(PanelCard::new(
+                    tr!("pointer.haptic_feedback"),
+                    Icon::empty().path("action-icons/bell.svg"),
+                    haptics_panel.clone().into_any_element(),
+                ).fill()))
+            })
             .children(onboard_card(pal, cx).map(pointer_grid_card))
             // Full width, so it always starts its own row at the bottom.
             .child(

@@ -23,6 +23,7 @@ mod gestures;
 mod identity;
 mod key_trigger;
 mod migrate;
+pub mod notification_haptics;
 mod per_app;
 mod per_device;
 mod revision;
@@ -51,6 +52,7 @@ pub use flow::{
 pub use function_key::FunctionKey;
 pub use identity::canonical_device_key;
 pub use key_trigger::{KeyModifiers, KeyTrigger, KeyboardConfig, ParseTriggerError};
+pub use per_device::RingHaptics;
 pub use revision::ConfigRevision;
 pub use settings::LightSettings;
 pub use settings::{

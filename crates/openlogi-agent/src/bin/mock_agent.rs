@@ -64,6 +64,7 @@ use openlogi_core::device::{
     PairedDevice, StandaloneDevice, prettify_codename,
 };
 use openlogi_core::hid::{DisableKeysMask, DisableKeysState, HidppOperation};
+use openlogi_core::hid::{HapticReading, HapticSettings};
 use openlogi_core::single_instance::{self, InstanceError, Role};
 use openlogi_fixture::{DeviceProfile, FixtureError, ProfileDeviceSettings, ProfileSetting};
 use openlogi_hid::{
@@ -1277,6 +1278,29 @@ impl Agent for MockAgent {
         info!(%route, %level, "set_sidetone");
         Ok(level)
     }
+
+    async fn read_haptics(
+        self,
+        _: Context,
+        route: DeviceRoute,
+    ) -> Result<HapticReading, WriteError> {
+        let state = self.state.lock().await;
+        profile_value(&state.settings_for(&route)?.haptics, &route, 0x19b0).copied()
+    }
+    async fn set_haptics(
+        self,
+        _: Context,
+        route: DeviceRoute,
+        settings: HapticSettings,
+        preview: bool,
+    ) -> Result<HapticSettings, WriteError> {
+        let mut state = self.state.lock().await;
+        let device = state.settings_for_mut(&route)?;
+        let stored = profile_value_mut(&mut device.haptics, &route, 0x19b0)?;
+        stored.settings = settings;
+        info!(%route, ?settings, preview, "set_haptics");
+        Ok(settings)
+    }
     async fn set_backlight(
         self,
         _: Context,
@@ -1594,6 +1618,14 @@ impl Agent for MockAgent {
 
     async fn stop_flow_pairing(self, _: Context) {
         self.stop_flow().await;
+    }
+
+    async fn notify_codex(
+        self,
+        _: Context,
+        _: openlogi_ipc::HapticPattern,
+    ) -> Result<(), openlogi_ipc::HapticNotificationError> {
+        Err(openlogi_ipc::HapticNotificationError::Unavailable)
     }
 
     async fn notify_haptic(

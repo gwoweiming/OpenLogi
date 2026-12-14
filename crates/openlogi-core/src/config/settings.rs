@@ -305,6 +305,12 @@ pub struct AppSettings {
     /// for what counts as low.
     #[serde(default = "default_true")]
     pub low_battery_notifications: bool,
+    /// Windows toast allow list and the mutually exclusive Codex reminder source.
+    #[serde(
+        default,
+        skip_serializing_if = "super::notification_haptics::NotificationHaptics::is_default"
+    )]
+    pub notification_haptics: super::notification_haptics::NotificationHaptics,
     /// Whether the overlay briefly shows a lock key a keyboard turned on or
     /// off. **On by default.** Caps Lock shows on every platform; Num Lock
     /// and Scroll Lock do not show on macOS, as in Logi Options+ (see
@@ -521,6 +527,7 @@ impl Default for AppSettings {
             ui_radius: None,
             mouse_profile_target: MouseProfileTarget::Pointer,
             low_battery_notifications: true,
+            notification_haptics: super::notification_haptics::NotificationHaptics::default(),
             lock_key_notifications: true,
             animate_desktop_switch: true,
         }

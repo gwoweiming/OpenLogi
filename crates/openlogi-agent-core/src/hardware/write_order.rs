@@ -780,6 +780,27 @@ mod sequence_tests {
     }
 
     #[tokio::test]
+    async fn settling_waits_for_the_writes_requested_before_it() {
+        let queues = WriteOrder::default();
+        let first = queues.request(&route(1));
+        let second = queues.request(&route(1));
+        let settling = {
+            let queues = queues.clone();
+            tokio::spawn(async move { queues.reserve(&route(1)).wait().await })
+        };
+        tokio::task::yield_now().await;
+        let _later = queues.request(&route(1));
+        drop(second);
+        tokio::task::yield_now().await;
+        assert!(!settling.is_finished(), "the first write is still running");
+        drop(first);
+        settling
+            .await
+            .expect("settles without waiting for the later write");
+        queues.reserve(&route(2)).wait().await;
+    }
+
+    #[tokio::test]
     async fn devices_do_not_order_each_other() {
         let queues = WriteOrder::default();
         let first = queues.request(&route(1));

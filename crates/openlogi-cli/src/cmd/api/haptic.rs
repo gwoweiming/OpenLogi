@@ -15,6 +15,40 @@ use super::{ApiError, agent};
 
 mod review;
 
+/// A short haptic signal through the running agent.
+#[derive(clap::Subcommand, Debug)]
+pub enum HapticCommand {
+    /// Play one tick or confirmation on the sole online haptic mouse.
+    Play {
+        /// The tick is lighter than the default confirmation.
+        #[arg(value_enum, default_value = "confirm")]
+        pulse: Pulse,
+    },
+}
+
+/// The two short signals suitable for scripts.
+#[derive(clap::ValueEnum, Clone, Copy, Debug)]
+pub enum Pulse {
+    /// Light collision.
+    Tick,
+    /// State change.
+    Confirm,
+}
+
+impl HapticCommand {
+    pub(crate) async fn run(self) -> anyhow::Result<()> {
+        let Self::Play { pulse } = self;
+        let pattern = match pulse {
+            Pulse::Tick => HapticPattern::Tick,
+            Pulse::Confirm => HapticPattern::Single,
+        };
+        let client = agent::connect().await?;
+        play(&client, pattern)
+            .await
+            .map_err(|e| anyhow::anyhow!(e.message))
+    }
+}
+
 /// Choose a fixed count or consume a lifecycle event on stdin.
 #[derive(Debug, Args)]
 pub struct HapticArgs {
@@ -22,7 +56,7 @@ pub struct HapticArgs {
     #[arg(long, value_parser = parse_pattern, required_unless_present = "codex_hook",
         conflicts_with_all = ["codex_hook", "save"])]
     pub(super) count: Option<HapticPattern>,
-    /// Read a Codex Stop or PermissionRequest event and return no decision.
+    /// Read a Codex completion, approval or question event and return no decision.
     #[arg(long, conflicts_with = "save")]
     pub(super) codex_hook: bool,
 }
@@ -60,7 +94,7 @@ pub(super) async fn execute(client: &AgentClient, options: HapticArgs) -> Result
         .ok_or_else(|| ApiError::new("invalid_value", "missing pulse count"))?;
     play(client, pattern).await?;
     let count = match pattern {
-        HapticPattern::Single => 1,
+        HapticPattern::Single | HapticPattern::Tick => 1,
         HapticPattern::Double => 2,
     };
     Ok(json!({ "count": count, "acknowledged": count }))
@@ -75,6 +109,36 @@ struct Event {
     session_id: Option<String>,
     turn_id: Option<String>,
     transcript_path: Option<String>,
+    tool_name: Option<String>,
+    tool_input: Option<Value>,
+}
+
+// A card can contain multiple questions. Ask once at dispatch time, including
+// free-text cards, and never infer a question from ordinary chat punctuation.
+fn question_card(event: &Event) -> bool {
+    let Some(questions) = event
+        .tool_input
+        .as_ref()
+        .and_then(|input| input.get("questions"))
+        .and_then(Value::as_array)
+        .filter(|questions| !questions.is_empty())
+    else {
+        return false;
+    };
+    let filled = |value: &Value| value.as_str().is_some_and(|s| !s.trim().is_empty());
+    match event.tool_name.as_deref() {
+        Some("request_user_input_async") => questions.iter().all(|q| {
+            filled(&q["title"])
+                && q.get("options").is_none_or(|options| {
+                    options.is_null()
+                        || options.as_array().is_some_and(|choices| {
+                            !choices.is_empty() && choices.iter().all(filled)
+                        })
+                })
+        }),
+        Some("request_user_input") => questions.iter().all(|q| filled(&q["question"])),
+        _ => false,
+    }
 }
 
 fn event_count(reader: impl io::Read, home: Option<&Path>) -> Option<HapticPattern> {
@@ -85,6 +149,7 @@ fn event_count(reader: impl io::Read, home: Option<&Path>) -> Option<HapticPatte
     }
     match event.hook_event_name.as_str() {
         "Stop" if !event.stop_hook_active => Some(HapticPattern::Single),
+        "PreToolUse" if question_card(&event) => Some(HapticPattern::Double),
         "PermissionRequest" if review::matches_turn(&event, home?)? => Some(HapticPattern::Double),
         _ => None,
     }
@@ -96,7 +161,7 @@ pub(super) async fn hook() -> anyhow::Result<ExitCode> {
     if let Some(pattern) = event_count(io::stdin().lock(), review::codex_home().as_deref()) {
         let _ = tokio::time::timeout(Duration::from_secs(3), async {
             if let Ok(client) = agent::connect().await {
-                let _ = play(&client, pattern).await;
+                let _ = agent::call(client.notify_codex(context::current(), pattern)).await;
             }
         })
         .await;
@@ -109,6 +174,53 @@ pub(super) async fn hook() -> anyhow::Result<ExitCode> {
 mod tests {
     use super::*;
     use clap::Parser as _;
+
+    #[test]
+    fn one_pair_for_a_whole_question_card_even_without_options() {
+        for (tool, questions) in [
+            (
+                "request_user_input_async",
+                json!([{"title":"Which?", "options":["A", "B"]}]),
+            ),
+            (
+                "request_user_input_async",
+                json!([{"title":"What do you think?"}]),
+            ),
+            (
+                "request_user_input_async",
+                json!([{"title":"One"}, {"title":"Two"}]),
+            ),
+            (
+                "request_user_input",
+                json!([{"id":"choice","header":"Choice","question":"Which option?"}]),
+            ),
+        ] {
+            let event = json!({
+                "hook_event_name":"PreToolUse", "tool_name":tool,
+                "permission_mode":"dontAsk", "tool_input":{"questions":questions}
+            });
+            assert_eq!(
+                event_count(event.to_string().as_bytes(), None),
+                Some(HapticPattern::Double)
+            );
+        }
+    }
+
+    #[test]
+    fn ignores_unrelated_messages_subagents_and_unusable_questions() {
+        for event in [
+            json!({"hook_event_name":"PreToolUse","tool_name":"send_message_to_user_async","tool_input":{"message":"What do you think?"}}),
+            json!({"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"questions":[{"title":"Example"}]}}),
+            json!({"hook_event_name":"PostToolUse","tool_name":"request_user_input_async","tool_input":{"questions":[{"title":"Which?"}]}}),
+            json!({"hook_event_name":"PreToolUse","tool_name":"request_user_input_async","agent_id":"child","tool_input":{"questions":[{"title":"Which?"}]}}),
+            json!({"hook_event_name":"PreToolUse","tool_name":"request_user_input_async","tool_input":{"questions":[]}}),
+            json!({"hook_event_name":"PreToolUse","tool_name":"request_user_input_async","tool_input":{"questions":[{"title":"  "}]}}),
+            json!({"hook_event_name":"PreToolUse","tool_name":"request_user_input_async","tool_input":{"questions":[{"title":"Which?", "options":[]}]}}),
+            json!({"hook_event_name":"PreToolUse","tool_name":"request_user_input"}),
+        ] {
+            assert_eq!(event_count(event.to_string().as_bytes(), None), None);
+        }
+    }
 
     #[test]
     fn permission_requires_positive_evidence_of_user_review() {

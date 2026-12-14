@@ -2,6 +2,7 @@
 
 pub mod dpi;
 mod glide_shape;
+pub mod haptics;
 pub mod momentum;
 mod pointer_speed;
 mod report_rate;

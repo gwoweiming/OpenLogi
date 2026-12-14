@@ -35,7 +35,7 @@ impl ConfigReload for Reload {
         let config = Config::load_from_path(&self.path).map_err(|error| ConfigReloadError {
             message: error.to_string(),
         })?;
-        self.orchestrator.lock().await.reload_config(config);
+        let _ = self.orchestrator.lock().await.reload_config(config);
         self.count.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }

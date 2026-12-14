@@ -529,7 +529,8 @@ fn confirmation_budget_survives_config_key_adoption() {
 
     let canonical = PhysicalDeviceKey::parse("unit:01020304").expect("key");
     assert!(config.adopt_route(&canonical, legacy, None));
-    orchestrator.reload_config(config);
+    let _ = orchestrator.reload_config(config);
+
     orchestrator.refresh_inventory_for_settings_confirmation(
         std::slice::from_ref(&inventory),
         &[],

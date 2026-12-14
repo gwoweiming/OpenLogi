@@ -16,7 +16,7 @@ use tarpc::context;
 
 use crate::agent;
 
-mod haptic;
+pub mod haptic;
 mod output;
 mod persistence;
 use output::{ApiError, devices, envelope, inventory_health, select_device, virtual_keyboard};
@@ -521,7 +521,8 @@ impl From<WriteError> for ApiError {
             WriteError::DpiUnsupported { .. }
             | WriteError::ReportRateUnsupported { .. }
             | WriteError::HostSlotEmpty { .. }
-            | WriteError::HostNameRejected { .. } => "invalid_value",
+            | WriteError::HostNameRejected { .. }
+            | WriteError::HapticIntensityUnsupported { .. } => "invalid_value",
             WriteError::DpiNotApplied { .. }
             | WriteError::ReportRateNotApplied { .. }
             | WriteError::HostNameNotApplied { .. }

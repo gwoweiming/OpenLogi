@@ -361,11 +361,63 @@ Common device fields are:
   and MR are `KeyM1` … `KeyM3` and `KeyMR`. Changing the mode keeps them all.
   `g_key_profile_names` optionally names the profiles (`M2 = "Work"`); the
   names only label them in the desktop app
+- `haptics` for devices with haptic feedback (HID++ `0x19b0`, for example the
+  MX Master 4): `enabled` turns the haptic engine on or off, `power_save` turns
+  its battery saving on or off, and `intensity` is a percentage from `0` to
+  `100` (a device that offers only 25, 50, 75 and 100 takes only those). The
+  desktop app sets all three in the Pointer tab's Haptics card; releasing the
+  intensity slider plays one short pulse at the new strength. The agent writes
+  them when the device connects and when a save changes them; absent leaves
+  the device's own settings. They also govern the Actions Ring's feedback:
+  with the engine off or the intensity at `0`, the ring plays nothing, and its
+  haptic feedback switch shows as unavailable. With nothing saved, the ring
+  turns the engine on for a session if it is off and turns it back off when
+  the session ends; with the engine saved on, it stays on
 - `identity` and `disabled_gestures`, which are application-managed metadata
 
 `[keyboard.bindings]` contains global key triggers such as `f1` or
 `shift+command+f5`. Supported trigger modifiers are `shift`, `control`,
 `option`, and `command`; aliases such as `ctrl`, `alt`, and `cmd` are accepted.
+
+### Notification rules
+
+`[app_settings.notification_haptics]` is optional. Windows listening is
+off by default. Enable notification access in Windows and select the apps
+in **Settings → Notifications & haptics**. Here is a sample configuration.
+
+```toml
+[app_settings.notification_haptics]
+windows = true
+codex = "hooks"
+browser = "single"
+browser_keywords = ""
+wecom_direct = "double"
+wecom_mention = "double"
+wechat = "off"
+outlook = "off"
+app = ""
+custom = "off"
+keywords = ""
+```
+
+- Choose `off`, `single` or `double` for each application rule. The optional
+  extra rule matches an exact Windows app display name or AppUserModelID
+  in `app`. Built-in sources take precedence. Comma-separated `keywords`
+  match any term in the extra application's text. `browser_keywords`
+  works the same way for supported browsers. Empty filters allow all.
+- WeCom and WeChat need an explicit direct-message badge or personal
+  mention, such as `[私聊]` or `[有人@我]`. Names alone and generic group
+  notices stay quiet. Outlook matches meeting reminders. In-app banners
+  that never reach Windows are invisible to the listener.
+- `codex` selects exactly one source. The default `hooks` uses configured
+  [Codex hooks](USAGE.md#haptic-notifications) even with Windows listening
+  disabled. `windows` matches recognizable completion and input prompts
+  in Windows notifications and ignores hooks. `off` silences both.
+- The agent uses Windows notification access to filter sources locally.
+  It reads text only for enabled rules requiring it and saves no notification
+  content. It skips existing alerts at startup, drops stale events and
+  limits each Windows app to one alert per five seconds. Windows quiet
+  modes and full-screen applications can also suppress Codex hook feedback.
 
 ### Disabled keys
 

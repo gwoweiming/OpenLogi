@@ -19,6 +19,9 @@ pub mod snapshot;
 pub enum Command {
     /// Versioned JSON automation through the running agent (no hardware fallback).
     Api(api::ApiArgs),
+    /// Play a short haptic signal through the running agent.
+    #[command(subcommand)]
+    Haptic(api::haptic::HapticCommand),
     /// List connected Logitech HID++ devices.
     List(list::ListArgs),
     /// Read or persistently set the keyboard backlight (HID++ 0x1982).
@@ -48,6 +51,7 @@ impl Command {
     /// Other subcommands either succeed or fail outright.
     pub async fn run(self) -> Result<ExitCode> {
         match self {
+            Self::Haptic(command) => command.run().await?,
             Self::Api(command) => return api::run(command).await,
             Self::List(args) => return list::run(args).await,
             Self::Backlight(args) => backlight::run(args).await?,

@@ -16,6 +16,7 @@ pub mod capture_plan;
 mod dpi;
 pub mod event_monitor;
 pub mod flow;
+pub mod haptic_choices;
 pub mod hardware;
 pub mod lock_keys;
 pub mod notices;

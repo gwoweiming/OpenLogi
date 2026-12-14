@@ -58,6 +58,8 @@ mod assets;
 mod diagnostics;
 mod general;
 mod language;
+#[cfg(target_os = "windows")]
+mod notifications;
 // Windows needs no privacy grants — the WH_MOUSE_LL hook and raw HID access
 // work without one — so there the page would render empty; register it only
 // where it has content. `SettingsPage::index` tracks the shift.
@@ -87,10 +89,13 @@ impl SettingsPage {
             Self::Updates => 1,
             #[cfg(target_os = "linux")]
             Self::Permissions => 2,
-            // One lower on Windows: the Permissions page isn't registered
-            // there (see the `mod permissions` cfg).
+            // On Windows the notifications page occupies the permissions slot.
             Self::About => {
-                if cfg!(any(target_os = "macos", target_os = "linux")) {
+                if cfg!(any(
+                    target_os = "macos",
+                    target_os = "linux",
+                    target_os = "windows"
+                )) {
                     6
                 } else {
                     5
@@ -497,6 +502,8 @@ impl Render for SettingsView {
         // permissions` cfg for why Windows skips it.
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let settings = settings.page(permissions::permissions_page(view.clone(), has_camera));
+        #[cfg(target_os = "windows")]
+        let settings = settings.page(notifications::page());
         let settings = settings
             .page(appearance::appearance_page(
                 view.clone(),
@@ -656,6 +663,62 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[cfg(target_os = "windows")]
+    #[gpui::test]
+    fn notification_preferences_render_in_chinese_at_125_percent(cx: &mut TestAppContext) {
+        use gpui::{AppContext as _, px, size};
+        use gpui_kit::component::setting::Settings;
+        use openlogi_core::config::UiScale;
+
+        struct NotificationsHarness;
+
+        impl gpui::Render for NotificationsHarness {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _cx: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                Settings::new("settings-notifications-test")
+                    .with_group_variant(GroupBoxVariant::Fill)
+                    .page(notifications::page())
+            }
+        }
+
+        let _locale = LOCALE_LOCK.lock().unwrap();
+        rust_i18n::set_locale("zh-CN");
+        let (commands, _ipc) = tokio::sync::mpsc::unbounded_channel();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::ui::theme::register_builtin_themes(cx);
+            let mut config = Config::ephemeral();
+            config.app_settings.ui_scale = UiScale::ExtraLarge;
+            AppState::set_global(
+                cx.new(|_| {
+                    AppState::new(Sources {
+                        ..Sources::in_memory(config, &AssetResolver::new(), commands)
+                    })
+                }),
+                cx,
+            );
+        });
+        let handle = cx.open_window(size(px(920.), px(640.)), |window, cx| {
+            let harness = cx.new(|_| NotificationsHarness);
+            gpui_kit::component::Root::new(harness, window, cx)
+        });
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        cx.run_until_parked();
+        visual.update(|window, cx| {
+            crate::ui::theme::apply_scale(window, UiScale::ExtraLarge);
+            window.draw(cx).clear(cx);
+        });
+        let button = visual
+            .debug_bounds("notification-privacy")
+            .expect("Windows access control");
+        rust_i18n::set_locale("en");
+        assert!(button.size.width > px(0.) && button.right() <= px(920.));
+        visual.update(|window, cx| window.draw(cx).clear(cx));
     }
 
     #[gpui::test]

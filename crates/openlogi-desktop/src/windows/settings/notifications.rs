@@ -145,6 +145,11 @@ pub(super) fn page() -> SettingPage {
             |r, v| r.wecom_mention = v,
         ))
         .item(feedback(
+            tr!("alerts.wecom_all"),
+            |r| r.wecom_all,
+            |r, v| r.wecom_all = v,
+        ))
+        .item(feedback(
             tr!("alerts.wechat"),
             |r| r.wechat,
             |r, v| r.wechat = v,

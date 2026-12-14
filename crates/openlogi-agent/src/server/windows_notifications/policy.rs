@@ -40,7 +40,9 @@ pub(super) fn source(id: &str, name: &str, rules: &NotificationHaptics) -> Optio
     ]) || id.ends_with(r"\wxwork\wxwork.exe")
         || id.starts_with("tencent.wxwork")
     {
-        return (rules.wecom_direct != Feedback::Off || rules.wecom_mention != Feedback::Off)
+        return [rules.wecom_direct, rules.wecom_mention, rules.wecom_all]
+            .iter()
+            .any(|f| *f != Feedback::Off)
             .then_some(Source::WeCom);
     }
     if any(&["微信", "wechat", "weixin", "com.tencent.wechat"]) || id.starts_with("tencent.wechat")
@@ -89,6 +91,37 @@ fn keywords(text: &str, terms: &str) -> bool {
             .split([',', '，', ';', '；'])
             .map(str::trim)
             .any(|s| !s.is_empty() && text.contains(&s.to_lowercase()))
+}
+
+/// A WeCom toast may prefix a message with a badge, or put an explicit
+/// group mention in the preview after the sender. Ignore partial handles.
+fn mentions_everyone(text: &str) -> bool {
+    const LABELS: &[&str] = &[
+        "所有人",
+        "全体成员",
+        "所有成员",
+        "全體成員",
+        "所有成員",
+        "everyone",
+        "all",
+    ];
+    text.match_indices(['@', '＠']).any(|(i, at)| {
+        let before = text[..i].trim_end_matches("有人");
+        let after = &text[i + at.len()..];
+        (before.is_empty()
+            || before.ends_with(char::is_whitespace)
+            || before.ends_with(['[', '【', '(', '（', ':', '：', ',', '，', '、', '。']))
+            && LABELS.iter().any(|label| {
+                after.strip_prefix(label).is_some_and(|tail| {
+                    tail.is_empty()
+                        || tail.starts_with(char::is_whitespace)
+                        || tail.starts_with([
+                            ']', '】', ')', '）', ':', '：', ',', '，', '、', '。', '.', '!', '！',
+                            '?', '？', '…', ';', '；',
+                        ])
+                })
+            })
+    })
 }
 
 fn chat(text: &str, direct: Feedback, mention: Feedback) -> Feedback {
@@ -175,6 +208,7 @@ impl Source {
         let text = text.to_lowercase();
         let f = match self {
             Self::Browser if keywords(&text, &r.browser_keywords) => r.browser,
+            Self::WeCom if mentions_everyone(&text) => r.wecom_all,
             Self::WeCom => chat(&text, r.wecom_direct, r.wecom_mention),
             Self::WeChat => chat(&text, r.wechat, r.wechat),
             Self::Outlook
@@ -293,6 +327,45 @@ mod tests {
         assert_eq!(source("x", "微信", &r), None);
         assert_eq!(source("x", "Outlook", &r), None);
     }
+    #[test]
+    fn group_mentions_have_their_own_wecom_setting() {
+        let mut r = NotificationHaptics {
+            windows: true,
+            wecom_all: Feedback::Double,
+            ..Default::default()
+        };
+        let c = source("WXWork", "企业微信", &r).unwrap();
+        for msg in [
+            "项目群\n王：@所有人 开会",
+            "【有人＠所有人】通知",
+            "[有人@所有人] 新任务",
+            "@全体成员：更新",
+            "@所有成员",
+            "[@全體成員]",
+            "Lee: @Everyone lunch",
+            "@ALL!",
+        ] {
+            assert_eq!(c.pattern(&r, msg), Some(Double), "{msg}");
+        }
+        for msg in [
+            "普通群消息",
+            "Alice: @所有人的朋友",
+            "不想@所有人",
+            "@allison",
+            "bob@everyone.org",
+            "[有人@我]",
+        ] {
+            assert_eq!(c.pattern(&r, msg), None, "{msg}");
+        }
+        r.wecom_mention = Feedback::Single;
+        assert_eq!(c.pattern(&r, "[有人@我] Hello"), Some(Single));
+        assert_eq!(c.pattern(&r, "[有人@我] @所有人 Hello"), Some(Double));
+        r.wechat = Feedback::Double;
+        assert_eq!(Source::WeChat.pattern(&r, "@所有人 Hello"), None);
+        r.wecom_all = Feedback::Off;
+        assert_eq!(c.pattern(&r, "@所有人 Hello"), None);
+    }
+
     #[test]
     fn browser_allow_list_keyword_and_unrecognized_sources() {
         let mut r = rules();

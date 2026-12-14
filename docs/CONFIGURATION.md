@@ -393,6 +393,7 @@ browser = "single"
 browser_keywords = ""
 wecom_direct = "double"
 wecom_mention = "double"
+wecom_all = "double"
 wechat = "off"
 outlook = "off"
 app = ""
@@ -406,7 +407,10 @@ keywords = ""
   match any term in the extra application's text. `browser_keywords`
   works the same way for supported browsers. Empty filters allow all.
 - WeCom and WeChat need an explicit direct-message badge or personal
-  mention, such as `[私聊]` or `[有人@我]`. Names alone and generic group
+  mention, such as `[私聊]` or `[有人@我]`. WeCom also has an independent
+  `wecom_all` rule for explicit group mentions such as `@所有人`,
+  `@全体成员` and `@everyone`. It defaults to `off` when missing.
+  Names alone and generic group
   notices stay quiet. Outlook matches meeting reminders. In-app banners
   that never reach Windows are invisible to the listener.
 - `codex` selects exactly one source. The default `hooks` uses configured

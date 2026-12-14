@@ -44,6 +44,8 @@ pub struct NotificationHaptics {
     pub wecom_direct: Feedback,
     /// Enterprise WeChat explicit personal mentions.
     pub wecom_mention: Feedback,
+    /// Explicit WeCom mentions of everyone in a group.
+    pub wecom_all: Feedback,
     /// Personal WeChat direct-message and mention markers.
     pub wechat: Feedback,
     /// Outlook meeting reminders.
@@ -72,6 +74,7 @@ impl NotificationHaptics {
                     self.browser,
                     self.wecom_direct,
                     self.wecom_mention,
+                    self.wecom_all,
                     self.wechat,
                     self.outlook,
                 ]
@@ -94,6 +97,9 @@ mod tests {
         assert!(!rules.listens());
         rules.windows = true;
         assert!(!rules.listens());
+        assert_eq!(rules.wecom_all, Feedback::Off);
+        rules.wecom_all = Feedback::Double;
+        assert!(rules.listens());
         rules.browser = Feedback::Single;
         rules.wecom_mention = Feedback::Double;
         assert!(rules.listens());

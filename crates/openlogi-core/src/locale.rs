@@ -7,8 +7,7 @@
 //! implementation is what stops the processes from disagreeing about, say,
 //! whether `zh-Hant-HK` is Hong Kong or Taiwan.
 //!
-//! The catalogs themselves stay in `crates/openlogi-ui/locales/` (each binary
-//! expands its own `rust_i18n::i18n!` over that directory by relative path);
+//! The catalogs themselves stay in `crates/openlogi-ui/locales/` and are compiled by that crate;
 //! this module is only the negotiation over their codes, so it can live in the
 //! platform-free core where the GUI-less agent can reach it.
 //!

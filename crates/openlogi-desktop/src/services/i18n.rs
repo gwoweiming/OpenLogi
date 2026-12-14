@@ -1,7 +1,7 @@
 //! Settings-app localization.
 //!
 //! Translations live in `crates/openlogi-ui/locales/*.toml` and are loaded at
-//! compile time by the `rust_i18n::i18n!` macro in `main.rs` (fallback `"en"`).
+//! compile time by `openlogi-ui` (fallback `"en"`).
 //! **`en.toml` is the English source of truth**. Stable semantic keys are
 //! shared by every locale, so English copy can change without changing message
 //! identity. New messages must land in **every** `locales/*.toml` in the same

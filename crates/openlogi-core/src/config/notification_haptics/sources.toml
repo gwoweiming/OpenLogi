@@ -1,0 +1,60 @@
+# One catalog for the picker, input adapters and Windows source resolution.
+# The current contents are copied to the user's configuration on save.
+
+windows_cooldown_secs = 5
+
+[generic]
+event_field = "event"
+fields = ["event", "type", "name", "status", "title", "message", "result", "action"]
+
+[hooks.codex]
+label = "Codex"
+adapter = "codex"
+windows_app = "@codex"
+channel = "hooks"
+event_field = "hook_event_name"
+require_event = true
+require_filter = true
+fields = ["hook_event_name", "tool_name", "permission_mode", "cwd", "last_assistant_message", "agent_id", "stop_hook_active", "$reviewer", "$card"]
+
+[hooks.codex.field_labels]
+hook_event_name = "alerts.event"
+tool_name = "alerts.tool"
+permission_mode = "alerts.permission"
+cwd = "alerts.cwd"
+last_assistant_message = "alerts.last_message"
+agent_id = "alerts.agent"
+stop_hook_active = "alerts.stop_active"
+"$reviewer" = "alerts.reviewer"
+"$card" = "alerts.card"
+
+[[groups]]
+id = "@browsers"
+title_key = "alerts.browser"
+aliases = ["chrome", "google chrome", "msedge", "microsoft edge", "firefox", "mozilla firefox", "brave", "brave browser", "vivaldi", "opera", "opera gx", "arc", "zen browser"]
+id_prefixes = ["microsoft.microsoftedge_", "mozillafirefox_"]
+
+[[groups]]
+id = "@wecom"
+title_key = "alerts.wecom"
+aliases = ["企业微信", "企業微信", "wecom", "wxwork", "wechat work", "com.tencent.wxwork"]
+id_prefixes = ["tencent.wxwork"]
+id_suffixes = ['\wxwork\wxwork.exe']
+
+[[groups]]
+id = "@wechat"
+title_key = "alerts.wechat"
+aliases = ["微信", "wechat", "weixin", "com.tencent.wechat"]
+id_prefixes = ["tencent.wechat"]
+
+[[groups]]
+id = "@outlook"
+label = "Outlook"
+aliases = ["outlook", "outlook (classic)", "outlook (new)", "microsoft outlook", "microsoft.office.outlook.exe.15"]
+id_prefixes = ["microsoft.outlookforwindows_"]
+
+[[groups]]
+id = "@codex"
+title_key = "alerts.codex_toast"
+aliases = ["codex", "openai.codex", "chatgpt", "openai.chatgpt"]
+id_prefixes = ["openai.codex_", "openai.chatgpt_"]

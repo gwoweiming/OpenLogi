@@ -1060,6 +1060,16 @@ impl Orchestrator {
         orch
     }
 
+    /// Take just the shared pause for a double pulse, including manual tests.
+    #[must_use]
+    pub fn notification_double_gap(&self) -> std::time::Duration {
+        self.config
+            .app_settings
+            .notification_haptics
+            .double_gap_ms
+            .duration()
+    }
+
     /// Current local notification policy, including preferences applied on reload.
     #[must_use]
     pub fn notification_haptics(

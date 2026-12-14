@@ -3,9 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use openlogi_core::config::notification_haptics::{
-    CODEX_COMPLETE, CODEX_INPUT, Feedback, NotificationHaptics,
-};
+use openlogi_core::config::notification_haptics::{Feedback, NotificationHaptics};
 use openlogi_hid::{DeviceRoute, HapticWaveform, HidppOperation};
 use openlogi_ipc::{
     AgentSnapshot, HapticNotificationError as Error, HapticPattern, InventoryHealth,
@@ -14,8 +12,6 @@ use tokio::sync::Mutex;
 use tokio::time::{sleep, timeout};
 
 use super::{AgentServer, HapticBreaker, PLAY_BUDGET, PlayOutcome};
-
-const GAP: Duration = Duration::from_millis(265);
 
 fn target(snapshot: &AgentSnapshot) -> Result<DeviceRoute, Error> {
     if snapshot.status.inventory != InventoryHealth::Ready {
@@ -63,20 +59,6 @@ pub(super) fn pattern(value: Feedback) -> Option<HapticPattern> {
     }
 }
 
-/// The CLI identifies the lifecycle event using its original pattern. A
-/// device's selected count is applied here once, never to an explicit preview.
-pub(super) fn codex_pattern(
-    rules: &NotificationHaptics,
-    event: HapticPattern,
-) -> Option<HapticPattern> {
-    let alert = match event {
-        HapticPattern::Single => CODEX_COMPLETE,
-        HapticPattern::Double => CODEX_INPUT,
-        HapticPattern::Tick => return None,
-    };
-    pattern(rules.feedback(alert))
-}
-
 pub(super) async fn notify(server: &AgentServer, pattern: HapticPattern) -> Result<(), Error> {
     let route = target(&server.observable.snapshot())?;
     notify_on(server, route, pattern).await
@@ -87,7 +69,14 @@ pub(super) async fn notify_on(
     route: DeviceRoute,
     pattern: HapticPattern,
 ) -> Result<(), Error> {
-    sequence(&server.notification_breaker, pattern, || async {
+    // Snapshot once for the entire pair. Never keep a configuration or
+    // device lock across the pause, and leave single-pulse calls unchanged.
+    let gap = if pattern == HapticPattern::Double {
+        server.orchestrator.lock().await.notification_double_gap()
+    } else {
+        Duration::ZERO
+    };
+    sequence(&server.notification_breaker, pattern, gap, || async {
         if server.ring_haptics.sessions().paused || server.action_ring.is_showing() {
             return Err(Error::Busy);
         }
@@ -126,6 +115,7 @@ pub(super) async fn notify_on(
 async fn sequence<F: Future<Output = Result<(), Error>>>(
     gate: &Mutex<HapticBreaker>,
     pattern: HapticPattern,
+    gap: Duration,
     play: impl Fn() -> F,
 ) -> Result<(), Error> {
     // The gate spans the pair, but each play releases the device's transport
@@ -137,7 +127,7 @@ async fn sequence<F: Future<Output = Result<(), Error>>>(
     let result = timeout(PLAY_BUDGET, async {
         play().await?;
         if pattern == HapticPattern::Double {
-            sleep(GAP).await;
+            sleep(gap).await;
             play().await?;
         }
         Ok(())
@@ -155,21 +145,30 @@ async fn sequence<F: Future<Output = Result<(), Error>>>(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn hook_patterns_follow_the_selected_mouse() {
-        use openlogi_core::config::notification_haptics::{Feedback, NotificationHaptics};
-        use openlogi_ipc::HapticPattern::{Double, Single, Tick};
-        let mut rules = NotificationHaptics::default();
-        assert_eq!(super::codex_pattern(&rules, Single), Some(Single));
-        assert_eq!(super::codex_pattern(&rules, Double), Some(Double));
-        rules.codex_complete = Some(Feedback::Double);
-        rules.codex_input = Some(Feedback::Off);
-        assert_eq!(super::codex_pattern(&rules, Single), Some(Double));
-        assert_eq!(super::codex_pattern(&rules, Double), None);
-        assert_eq!(super::codex_pattern(&rules, Tick), None);
-    }
-
     use super::*;
+    use openlogi_core::config::notification_haptics::DoubleGap;
+
+    #[tokio::test(start_paused = true)]
+    async fn double_gap_begins_after_the_first_ack_and_uses_the_saved_value() {
+        for ms in [1, 125, 160, 265, 1000] {
+            let gap = DoubleGap::try_new(ms).unwrap().duration();
+            let ack = Duration::from_millis(17);
+            let start = tokio::time::Instant::now();
+            let sent = Cell::new(0);
+            sequence(&Mutex::default(), HapticPattern::Double, gap, || async {
+                if sent.get() == 1 {
+                    assert_eq!(start.elapsed(), ack + gap);
+                }
+                sent.set(sent.get() + 1);
+                sleep(ack).await;
+                Ok(())
+            })
+            .await
+            .unwrap();
+            assert_eq!(sent.get(), 2);
+            assert_eq!(start.elapsed(), ack + gap + ack);
+        }
+    }
     use openlogi_agent_core::observable::ObservableState;
     use openlogi_core::device::{
         Capabilities, DeviceInventory, DeviceKind, PairedDevice, ReceiverInfo,
@@ -237,7 +236,8 @@ mod tests {
         ] {
             let sent = Cell::new(0);
             let start = tokio::time::Instant::now();
-            let result = sequence(&Mutex::default(), pattern, || {
+            let gap = DoubleGap::default().duration();
+            let result = sequence(&Mutex::default(), pattern, gap, || {
                 sent.set(sent.get() + 1);
                 ready(if sent.get() == 1 { first } else { second })
             })
@@ -246,7 +246,7 @@ mod tests {
             assert_eq!(sent.get(), calls);
             assert_eq!(
                 start.elapsed(),
-                if calls == 2 { GAP } else { Duration::ZERO }
+                if calls == 2 { gap } else { Duration::ZERO }
             );
         }
     }
@@ -256,13 +256,15 @@ mod tests {
         let gate = Mutex::default();
         let (slow, concurrent) = tokio::join!(
             biased;
-            sequence(&gate, HapticPattern::Double, pending),
-            sequence(&gate, HapticPattern::Single, || ready(Ok(()))),
+            sequence(&gate, HapticPattern::Double, DoubleGap::default().duration(), pending),
+            sequence(&gate, HapticPattern::Single, Duration::ZERO, || ready(Ok(()))),
         );
         assert_eq!(slow, Err(Error::Failed));
         assert_eq!(concurrent, Err(Error::Busy));
-        sequence(&gate, HapticPattern::Single, || ready(Ok(())))
-            .await
-            .unwrap();
+        sequence(&gate, HapticPattern::Single, Duration::ZERO, || {
+            ready(Ok(()))
+        })
+        .await
+        .unwrap();
     }
 }

@@ -129,7 +129,7 @@ impl Subscription {
                 continue;
             }
             if let Some((app, pattern)) = classify(&item, rules)
-                && gate.admit(app, Instant::now())
+                && gate.admit(app, Instant::now(), rules.sources.windows_cooldown_secs)
             {
                 patterns.push(pattern);
             }
@@ -241,7 +241,12 @@ mod tests {
         let mut gate = Cooldown::default();
         let app = std::env::var("OPENLOGI_TEST_TOAST_APP").unwrap_or_else(|_| BROWSERS.to_owned());
         let mut rule = NotificationRule::new("test", &app, Feedback::Single);
-        rule.include = std::env::var("OPENLOGI_TEST_TOAST_TERM").unwrap_or_default();
+        if let Ok(term) = std::env::var("OPENLOGI_TEST_TOAST_TERM") {
+            use openlogi_core::config::notification_haptics::{Clause, Operator};
+            rule.filter
+                .clauses
+                .push(Clause::new("text", Operator::Contains, &term));
+        }
         let rules = NotificationHaptics {
             windows: true,
             rules: vec![rule],
@@ -265,6 +270,59 @@ mod tests {
         })
         .await
         .expect("no matching Windows toast");
+    }
+
+    // No emitter or device here. Verify the WinRT text projection and the
+    // configured conditions even while Windows has paused all notifications.
+    #[tokio::test]
+    #[ignore = "requires an isolated, silent Windows test toast with a unique marker"]
+    async fn silent_sample_classification() {
+        use openlogi_core::config::notification_haptics::{
+            Clause, Feedback, NotificationRule, Operator,
+        };
+        let app = std::env::var("OPENLOGI_TEST_TOAST_APP").unwrap();
+        let term = std::env::var("OPENLOGI_TEST_TOAST_TERM").unwrap();
+        assert!(!app.is_empty() && !term.is_empty());
+        let mut listener = Subscription::start().expect("notification access");
+        let mut rule = NotificationRule::new("silent_sample", &app, Feedback::Double);
+        rule.filter.clauses = vec![
+            Clause::new("title", Operator::Equals, "OpenLogi"),
+            Clause::new("body", Operator::Contains, &term),
+        ];
+        let mut rules = NotificationHaptics {
+            windows: true,
+            rules: vec![rule],
+            ..Default::default()
+        };
+        timeout(Duration::from_secs(20), async {
+            loop {
+                sleep(Duration::from_millis(550)).await;
+                let snapshot = listener
+                    .api
+                    .GetNotificationsAsync(NotificationKinds::Toast)
+                    .unwrap()
+                    .await
+                    .unwrap();
+                for item in snapshot {
+                    let (Ok(id), Ok(when)) = (item.Id(), item.CreationTime()) else {
+                        continue;
+                    };
+                    if !listener.seen.fresh(id, when.UniversalTime, now_ticks()) {
+                        continue;
+                    }
+                    let Some((_, pattern)) = classify(&item, &rules) else {
+                        continue;
+                    };
+                    assert_eq!(pattern, HapticPattern::Double);
+                    // The random term is in the body, not the title.
+                    rules.rules[0].filter.clauses[1].field = "title".into();
+                    assert!(classify(&item, &rules).is_none());
+                    return;
+                }
+            }
+        })
+        .await
+        .expect("no matching local sample");
     }
 
     #[tokio::test]

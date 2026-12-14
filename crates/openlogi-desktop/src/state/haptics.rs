@@ -213,14 +213,6 @@ mod notifications {
             )
         }
 
-        pub(crate) fn notification_override_count(&self) -> usize {
-            self.config
-                .devices
-                .values()
-                .filter(|d| d.notification_feedback.is_some())
-                .count()
-        }
-
         pub(crate) fn commit_device_notification(
             &mut self,
             key: &DeviceKey,

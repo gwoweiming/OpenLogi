@@ -1,13 +1,16 @@
-//! One-shot notification requests. Only the pulse pattern crosses IPC.
+//! One-shot notification requests. Only rule digests cross IPC for Hook events.
 
-use std::io::{self, BufReader, Write as _};
+use std::io::{self, Write as _};
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::Args;
+use openlogi_core::config::{
+    Config,
+    notification_haptics::{Adapter, CODEX_HOOK, HookSource, NotificationHaptics, hook_app},
+};
 use openlogi_ipc::{AgentClient, HapticNotificationError, HapticPattern};
-use serde::Deserialize;
 use serde_json::{Value, json};
 use tarpc::context;
 
@@ -53,12 +56,35 @@ impl HapticCommand {
 #[derive(Debug, Args)]
 pub struct HapticArgs {
     /// Number of pulses, either 1 or 2.
-    #[arg(long, value_parser = parse_pattern, required_unless_present = "codex_hook",
-        conflicts_with_all = ["codex_hook", "save"])]
+    #[arg(long, value_parser = parse_pattern, required_unless_present_any = ["codex_hook","hook"],
+        conflicts_with_all = ["codex_hook","hook","save","event","dry_run"])]
     pub(super) count: Option<HapticPattern>,
-    /// Read a Codex completion, approval or question event and return no decision.
-    #[arg(long, conflicts_with = "save")]
+    /// Match a local Codex Hook event against notification rules. Never return a decision.
+    #[arg(long, conflicts_with_all=["save","event","dry_run"])]
     pub(super) codex_hook: bool,
+    /// Source ID. Read one UTF-8 JSON object or array from standard input.
+    #[arg(long,value_name="SOURCE",value_parser=parse_hook,conflicts_with_all=["codex_hook","save"])]
+    pub(super) hook: Option<String>,
+    /// Send a simple event name instead of reading JSON from stdin.
+    #[arg(long,requires="hook",value_name="NAME", value_parser=clap::builder::NonEmptyStringValueParser::new())]
+    pub(super) event: Option<String>,
+    /// Report the number of matching filters without contacting the agent.
+    #[arg(long, requires = "hook")]
+    pub(super) dry_run: bool,
+}
+
+fn parse_hook(name: &str) -> Result<String, &'static str> {
+    hook_app(name).ok_or("use a source ID with 1 to 64 letters, digits, dots, dashes or underscores, starting with a letter or digit")
+}
+
+impl HapticArgs {
+    pub(super) fn hook_source(&self) -> Option<&str> {
+        if self.codex_hook {
+            Some(CODEX_HOOK)
+        } else {
+            self.hook.as_deref()
+        }
+    }
 }
 
 fn parse_pattern(count: &str) -> Result<HapticPattern, &'static str> {
@@ -100,68 +126,108 @@ pub(super) async fn execute(client: &AgentClient, options: HapticArgs) -> Result
     Ok(json!({ "count": count, "acknowledged": count }))
 }
 
-#[derive(Deserialize)]
+// Bound the one-shot input, including the byte after the budget. A truncated
+// packet must never look like a complete event. No tool input, chat text or
+// file path leaves this process.
+const EVENT_LIMIT: u64 = 8 * 1024 * 1024;
+
 struct Event {
-    hook_event_name: String,
-    #[serde(default)]
-    stop_hook_active: bool,
-    agent_id: Option<String>,
     session_id: Option<String>,
     turn_id: Option<String>,
     transcript_path: Option<String>,
-    tool_name: Option<String>,
-    tool_input: Option<Value>,
 }
 
-// A card can contain multiple questions. Ask once at dispatch time, including
-// free-text cards, and never infer a question from ordinary chat punctuation.
-fn question_card(event: &Event) -> bool {
-    let Some(questions) = event
-        .tool_input
-        .as_ref()
-        .and_then(|input| input.get("questions"))
-        .and_then(Value::as_array)
-        .filter(|questions| !questions.is_empty())
-    else {
-        return false;
-    };
-    let filled = |value: &Value| value.as_str().is_some_and(|s| !s.trim().is_empty());
-    match event.tool_name.as_deref() {
-        Some("request_user_input_async") => questions.iter().all(|q| {
-            filled(&q["title"])
-                && q.get("options").is_none_or(|options| {
-                    options.is_null()
-                        || options.as_array().is_some_and(|choices| {
-                            !choices.is_empty() && choices.iter().all(filled)
-                        })
-                })
-        }),
-        Some("request_user_input") => questions.iter().all(|q| filled(&q["question"])),
-        _ => false,
-    }
-}
-
-fn event_count(reader: impl io::Read, home: Option<&Path>) -> Option<HapticPattern> {
-    let event: Event =
-        serde_json::from_reader(BufReader::new(reader.take(8 * 1024 * 1024))).ok()?;
-    if event.agent_id.is_some() {
+fn read_payload(mut reader: impl io::Read) -> Option<Value> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    reader
+        .by_ref()
+        .take(EVENT_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > EVENT_LIMIT {
         return None;
     }
-    match event.hook_event_name.as_str() {
-        "Stop" if !event.stop_hook_active => Some(HapticPattern::Single),
-        "PreToolUse" if question_card(&event) => Some(HapticPattern::Double),
-        "PermissionRequest" if review::matches_turn(&event, home?)? => Some(HapticPattern::Double),
-        _ => None,
+    serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes)).ok()
+}
+
+fn event_keys_for(
+    source: &str,
+    event: &Value,
+    home: Option<&Path>,
+    settings: &NotificationHaptics,
+) -> Vec<[u8; 32]> {
+    // Event names live in the rules. Only derive the reviewer for a matching
+    // predicate, once per event, and never trust a claim from the input JSON.
+    let review = std::cell::OnceCell::new();
+    let reviewer = || {
+        review
+            .get_or_init(|| {
+                let field = |key: &str| event.get(key).and_then(Value::as_str).map(str::to_owned);
+                let ids = Event {
+                    session_id: field("session_id"),
+                    turn_id: field("turn_id"),
+                    transcript_path: field("transcript_path"),
+                };
+                home.and_then(|home| review::reviewer(&ids, home))
+            })
+            .as_deref()
+    };
+    let Some(profile) = settings.sources.hook(source) else {
+        return Vec::new();
+    };
+    let Some(fields) = profile.fields(event, &reviewer) else {
+        return Vec::new();
+    };
+    // A mouse may override an app-wide Off. The agent owns that decision.
+    settings
+        .rules
+        .iter()
+        .filter(|rule| {
+            rule.app == source && settings.selected(rule) && profile.matches(&rule.filter, fields)
+        })
+        .filter_map(|r| r.match_key(&settings.sources))
+        .collect()
+}
+
+fn payload(profile: &HookSource, simple: Option<&str>, reader: impl io::Read) -> Option<Value> {
+    match simple {
+        Some(name) => profile.event(name),
+        None => read_payload(reader),
     }
 }
 
-/// A hook must never grant permission, block a turn or request continuation.
-/// Decode only the fields we need before opening the agent connection.
-pub(super) async fn hook() -> anyhow::Result<ExitCode> {
-    if let Some(pattern) = event_count(io::stdin().lock(), review::codex_home().as_deref()) {
+/// Always return a neutral object on the live path, including malformed input
+/// or missing hardware. Do not expose chat contents to other local processes.
+pub(super) async fn hook(
+    source: &str,
+    simple: Option<&str>,
+    dry_run: bool,
+) -> anyhow::Result<ExitCode> {
+    let settings = Config::load_or_default()
+        .ok()
+        .map(|c| c.app_settings.notification_haptics);
+    let profile = settings.as_ref().and_then(|s| s.sources.hook(source));
+    let event = profile.and_then(|p| payload(p, simple, io::stdin().lock()));
+    let keys = if let (Some(settings), Some(event)) = (settings.as_ref(), event.as_ref()) {
+        let home = if profile.is_some_and(|p| p.adapter == Adapter::Codex) {
+            review::codex_home()
+        } else {
+            None
+        };
+        event_keys_for(source, event, home.as_deref(), settings)
+    } else {
+        Vec::new()
+    };
+    if dry_run {
+        let report = json!({"valid":event.as_ref().is_some_and(|value|profile.and_then(|p|p.fields(value,&||None)).is_some()),"matches":keys.len()});
+        writeln!(io::stdout().lock(), "{report}")?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if !keys.is_empty() {
         let _ = tokio::time::timeout(Duration::from_secs(3), async {
             if let Ok(client) = agent::connect().await {
-                let _ = agent::call(client.notify_codex(context::current(), pattern)).await;
+                let _ = agent::call(client.notify_hook_matches(context::current(), keys)).await;
             }
         })
         .await;
@@ -171,9 +237,31 @@ pub(super) async fn hook() -> anyhow::Result<ExitCode> {
 }
 
 #[cfg(test)]
+fn event_keys(
+    reader: impl io::Read,
+    home: Option<&Path>,
+    settings: &NotificationHaptics,
+) -> Vec<[u8; 32]> {
+    read_payload(reader).map_or_default(|event| event_keys_for(CODEX_HOOK, &event, home, settings))
+}
+
+#[cfg(test)]
+fn event_count(reader: impl io::Read, home: Option<&Path>) -> Option<HapticPattern> {
+    use openlogi_core::config::notification_haptics::Feedback;
+    let settings = NotificationHaptics::default();
+    let keys = event_keys(reader, home, &settings);
+    match settings.hook_feedback(&keys) {
+        Feedback::Single => Some(HapticPattern::Single),
+        Feedback::Double => Some(HapticPattern::Double),
+        Feedback::Off => None,
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use clap::Parser as _;
+    use openlogi_core::config::notification_haptics::{Channel, NotificationRule};
 
     #[test]
     fn one_pair_for_a_whole_question_card_even_without_options() {
@@ -268,6 +356,17 @@ mod tests {
             "--count 2 --save",
             "--codex-hook --count 1",
             "--save --codex-hook",
+            "--save --hook ci",
+            "--hook ci --count 2",
+            "--hook ci --codex-hook",
+            "--hook x&cmd",
+            "--hook ../ci",
+            "--hook @codex",
+            "--event failed",
+            "--codex-hook --event failed",
+            "--dry-run --count 2",
+            "--count 2 --event failed",
+            "--codex-hook --dry-run",
             "",
         ] {
             let args = ["openlogi", "api", "haptic"]
@@ -275,11 +374,119 @@ mod tests {
                 .chain(flags.split_whitespace());
             crate::Cli::try_parse_from(args).expect_err("invalid notification arguments");
         }
-        for flags in ["--count 1", "--count 2", "--codex-hook"] {
+        for flags in [
+            "--count 1",
+            "--count 2",
+            "--codex-hook",
+            "--hook ci",
+            "--hook CI --event failed --dry-run",
+            "--hook 构建.结果",
+        ] {
             let args = ["openlogi", "api", "haptic"]
                 .into_iter()
                 .chain(flags.split_whitespace());
             crate::Cli::try_parse_from(args).expect("valid haptic command");
         }
+    }
+
+    #[test]
+    fn user_defined_event_fields_match_without_forwarding_the_json() {
+        use openlogi_core::config::notification_haptics::{Clause, Feedback, Operator};
+        let mut rule = NotificationRule::new("my-id", CODEX_HOOK, Feedback::Single);
+        rule.filter.clauses = vec![
+            Clause::new("hook_event_name", Operator::Equals, "PostToolUse"),
+            Clause::new("tool_name", Operator::Equals, "Build"),
+            Clause::new("tool_input.result", Operator::Contains, "failed"),
+        ];
+        let mut settings = NotificationHaptics {
+            rules: vec![rule],
+            ..Default::default()
+        };
+        let input=br#"{"hook_event_name":"PostToolUse","tool_name":"Build","tool_input":{"result":"Failed: a private message"}}"#;
+        let keys = event_keys(&input[..], None, &settings);
+        assert_eq!(
+            keys,
+            vec![settings.rules[0].match_key(&settings.sources).unwrap()]
+        );
+        assert_eq!(settings.hook_feedback(&keys), Feedback::Single);
+        settings.rules[0].feedback = Feedback::Double;
+        assert_eq!(settings.hook_feedback(&keys), Feedback::Double);
+        settings.rules[0].filter.clauses[2].value = "success".into();
+        assert_eq!(settings.hook_feedback(&keys), Feedback::Off);
+        assert!(event_keys(&input[..], None, &settings).is_empty());
+        settings.rules[0].filter.clauses.pop();
+        settings.sources.hooks.get_mut("codex").unwrap().channel = Channel::Off;
+        assert!(event_keys(&input[..], None, &settings).is_empty());
+    }
+
+    #[test]
+    fn legacy_counts_do_not_couple_question_and_approval_rules() {
+        use openlogi_core::config::notification_haptics::Feedback;
+        let mut settings = NotificationHaptics::default();
+        settings
+            .rules
+            .iter_mut()
+            .find(|r| r.id == "hook_question")
+            .unwrap()
+            .feedback = Feedback::Single;
+        let card=br#"{"hook_event_name":"PreToolUse","tool_name":"request_user_input_async","tool_input":{"questions":[{"title":"one"}]}}"#;
+        let keys = event_keys(&card[..], None, &settings);
+        assert_eq!(settings.hook_feedback(&keys), Feedback::Single);
+        assert_eq!(settings.feedback("hook_approval"), Feedback::Double);
+        let forged=br#"{"hook_event_name":"PermissionRequest","$reviewer":"user","approvals_reviewer":"user"}"#;
+        assert!(event_keys(&forged[..], None, &settings).is_empty());
+        let mut huge = br#"{"hook_event_name":"Stop"}"#.to_vec();
+        huge.resize(8 * 1024 * 1024 + 1, b' ');
+        assert!(event_keys(huge.as_slice(), None, &settings).is_empty());
+    }
+
+    #[test]
+    fn independent_named_hooks_accept_json_or_an_event_and_never_share_rules() {
+        use openlogi_core::config::notification_haptics::{Clause, Feedback, Operator};
+        let mut settings = NotificationHaptics::default();
+        for (name, mode) in [("ci", Feedback::Single), ("runner", Feedback::Double)] {
+            let mut rule = NotificationRule::new(name, &parse_hook(name).unwrap(), mode);
+            rule.filter
+                .clauses
+                .push(Clause::new("event", Operator::Equals, "failed"));
+            settings.rules.push(rule);
+        }
+        let ci = parse_hook("Ci").unwrap();
+        let runner = parse_hook("Runner").unwrap();
+        let sample = payload(
+            settings.sources.hook(&ci).unwrap(),
+            Some("failed"),
+            &b"ignored"[..],
+        )
+        .unwrap();
+        assert_eq!(sample, json!({"event":"failed"}));
+        for channel in [Channel::Off, Channel::Hooks, Channel::Windows] {
+            settings.sources.hooks.get_mut("codex").unwrap().channel = channel;
+            let keys = event_keys_for(&ci, &sample, None, &settings);
+            assert_eq!(keys.len(), 1);
+            assert_eq!(settings.hook_feedback(&keys), Feedback::Single);
+            let keys = event_keys_for(&runner, &sample, None, &settings);
+            assert_eq!(settings.hook_feedback(&keys), Feedback::Double);
+            assert!(event_keys_for("@hook:unknown", &sample, None, &settings).is_empty());
+            assert!(event_keys_for(CODEX_HOOK, &sample, None, &settings).is_empty());
+            assert!(
+                event_keys_for(
+                    &ci,
+                    &json!({"hook_event_name":"Stop","source":"runner"}),
+                    None,
+                    &settings
+                )
+                .is_empty()
+            );
+        }
+        let generic = read_payload(&br#"{"event":"failed","$reviewer":"raw"}"#[..]).unwrap();
+        let user = settings.rules.last_mut().unwrap();
+        user.filter
+            .clauses
+            .push(Clause::new("$reviewer", Operator::Equals, "raw"));
+        assert_eq!(event_keys_for(&runner, &generic, None, &settings).len(), 1);
+        assert!(event_keys_for(&runner, &sample, None, &settings).is_empty());
+        assert!(read_payload(&b"broken"[..]).is_none());
+        assert!(event_keys_for(&ci, &json!(null), None, &settings).is_empty());
     }
 }

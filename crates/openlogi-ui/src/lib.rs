@@ -13,3 +13,22 @@
 pub mod action_icons;
 #[cfg(feature = "gpui")]
 pub mod color;
+
+/// Load translations using the standard backend with a constant-size stack
+/// frame. Build once from the shared catalogs, even when linking all hosts.
+#[must_use]
+pub fn translations() -> rust_i18n_support::SimpleBackend {
+    use std::borrow::Cow;
+    type Table = (&'static str, &'static [(&'static str, &'static str)]);
+    static CATALOG: &[Table] = include!(concat!(env!("OUT_DIR"), "/catalog.rs"));
+    CATALOG
+        .iter()
+        .map(|&(locale, rows)| {
+            let messages = rows
+                .iter()
+                .map(|&(key, value)| (Cow::Borrowed(key), Cow::Borrowed(value)))
+                .collect();
+            (Cow::Borrowed(locale), messages)
+        })
+        .collect()
+}

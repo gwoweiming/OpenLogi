@@ -637,22 +637,28 @@ impl Agent for AgentServer {
     async fn notify_codex(
         self,
         _: Context,
-        pattern: openlogi_ipc::HapticPattern,
+        _: openlogi_ipc::HapticPattern,
     ) -> Result<(), openlogi_ipc::HapticNotificationError> {
-        use openlogi_core::config::notification_haptics::CodexSource;
+        // Preserve the old wire slot. Counts conflate approvals and questions
+        // and cannot prove that any of the current conditions were met.
+        Ok(())
+    }
+
+    async fn notify_hook_matches(
+        self,
+        _: Context,
+        keys: Vec<[u8; 32]>,
+    ) -> Result<(), openlogi_ipc::HapticNotificationError> {
         let Some((route, rules)) = haptic_notification::destination(&self).await else {
             return Ok(());
         };
-        if rules.codex != CodexSource::Hooks {
+        let Some(pattern) = haptic_notification::pattern(rules.hook_feedback(&keys)) else {
             return Ok(());
-        }
+        };
         #[cfg(target_os = "windows")]
         if !windows_notifications::interruptible() {
             return Ok(());
         }
-        let Some(pattern) = haptic_notification::codex_pattern(&rules, pattern) else {
-            return Ok(());
-        };
         haptic_notification::notify_on(&self, route, pattern).await
     }
 

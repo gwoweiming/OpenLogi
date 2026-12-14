@@ -198,6 +198,7 @@ pub use succession::Identity;
 ///      Device haptic settings, read/write operations and intensity errors appended.
 ///      Codex events have a separate source gate via `notify_codex`.
 ///      `preview_notification` pins a test to the edited route.
+///      `notify_hook_matches` carries matched rule digests, never Hook JSON.
 pub const PROTOCOL_VERSION: u32 = 47;
 
 /// Environment variable through which the agent hands a supervised helper the
@@ -1308,7 +1309,7 @@ pub trait Agent {
         settings: HapticSettings,
         preview: bool,
     ) -> Result<HapticSettings, WriteError>;
-    /// Dispatch a Codex hook only when that source is selected.
+    /// Reserved legacy call. A pulse count cannot identify an event safely.
     async fn notify_codex(pattern: HapticPattern) -> Result<(), HapticNotificationError>;
     /// Test a pulse count for the mouse being edited. Never persist a setting
     /// or fall back to a different mouse when the selected route goes away.
@@ -1316,4 +1317,7 @@ pub trait Agent {
         route: DeviceRoute,
         pattern: HapticPattern,
     ) -> Result<(), HapticNotificationError>;
+    /// Matched filters in the one-shot command. Revalidate them against the
+    /// current rule book and apply the active mouse's overrides in the agent.
+    async fn notify_hook_matches(keys: Vec<[u8; 32]>) -> Result<(), HapticNotificationError>;
 }

@@ -150,9 +150,9 @@ impl Switch {
 /// Emit one JSON envelope and a matching process status, including runtime failures.
 pub async fn run(args: ApiArgs) -> Result<ExitCode> {
     if let ApiCommand::Haptic(options) = &args.command
-        && options.codex_hook
+        && let Some(source) = options.hook_source()
     {
-        return haptic::hook().await;
+        return haptic::hook(source, options.event.as_deref(), options.dry_run).await;
     }
     let result = match agent::connect().await {
         Ok(client) => {

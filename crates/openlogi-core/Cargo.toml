@@ -30,6 +30,8 @@ logging = ["dep:tracing-subscriber"]
 [dependencies]
 openlogi-device-registry = { workspace = true }
 serde = { workspace = true }
+serde_json.workspace = true
+regex = "1.12"
 toml = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

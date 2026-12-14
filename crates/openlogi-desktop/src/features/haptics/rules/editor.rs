@@ -1,14 +1,19 @@
-//! One shared rule editor, opened from either Settings or the mouse panel.
-//! Only Save touches the live configuration.
+//! One rule editor for both channels in the haptics tab.
+//! Rule edits stay in the dialog. Presets are independent snapshots.
+mod clauses;
+mod library;
+mod preview;
+mod registration;
 use super::{
-    App, AppState, Condition, Feedback, MODES, NotificationRule, SharedString, Window, commit,
-    condition_label, current, mode_label,
+    Adapter, App, AppState, Feedback, HookSource, MODES, NotificationRule, SharedString,
+    SourceBook, Window, commit, current, mode_label, preset_title,
     sources::{self, Source},
 };
 use crate::ui::components::{
     control_button, control_input, localize_placeholder, save_cancel_footer,
 };
 use crate::ui::theme::{self, SelectableStyle as _, Typography as _};
+use clauses::Draft;
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, Styled as _, Subscription, Task, div, px, rems,
@@ -21,15 +26,23 @@ use gpui_kit::component::{
     scroll::ScrollableElement as _,
     v_flex,
 };
-use openlogi_core::config::notification_haptics::RuleProblem;
+use openlogi_core::config::notification_haptics::{
+    Clause, Fields, Filter, HOOK_PREFIX, Join, Operator, RuleProblem, SavedFilter, WINDOWS_FIELDS,
+    hook_app, presets,
+};
+use preview::Preview;
 
-pub(crate) fn open_editor(original: Option<&NotificationRule>, window: &mut Window, cx: &mut App) {
+pub(in crate::features::haptics) fn open_editor(
+    original: Option<&NotificationRule>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let editing = original.is_some();
     let editor = cx.new(|cx| RuleForm::new(original.cloned(), window, cx));
     window.open_dialog(cx, move |dialog, _, _| {
         let form = editor.clone();
         dialog
-            .w(px(550.))
+            .w(px(680.))
             .title(if editing {
                 tr!("alerts.edit_title")
             } else {
@@ -48,16 +61,7 @@ enum Entry {
     Manual,
 }
 
-const FILTERS: [Condition; 6] = [
-    Condition::Any,
-    Condition::Direct,
-    Condition::Mention,
-    Condition::Everyone,
-    Condition::DirectOrMention,
-    Condition::Meeting,
-];
-
-fn input(value: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
+pub(super) fn input(value: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
     cx.new(|cx| {
         let mut state = InputState::new(window, cx);
         state.set_value(value.to_owned(), window, cx);
@@ -65,7 +69,7 @@ fn input(value: &str, window: &mut Window, cx: &mut App) -> Entity<InputState> {
     })
 }
 
-fn typed(input: &Entity<InputState>, cx: &App) -> String {
+pub(super) fn typed(input: &Entity<InputState>, cx: &App) -> String {
     input.read(cx).value().replace('\0', "").trim().to_owned()
 }
 
@@ -73,6 +77,8 @@ fn typed(input: &Entity<InputState>, cx: &App) -> String {
 enum Issue {
     Invalid(RuleProblem),
     Duplicate,
+    EmptyName,
+    Taken,
     Conflict,
 }
 
@@ -82,10 +88,35 @@ impl Issue {
             Self::Invalid(RuleProblem::Empty) => tr!("alerts.required"),
             Self::Invalid(RuleProblem::Reserved) => tr!("alerts.reserved"),
             Self::Invalid(RuleProblem::Terms) => tr!("alerts.bad_terms"),
+            Self::EmptyName => tr!("alerts.empty_name"),
+            Self::Taken => tr!("alerts.taken"),
+            Self::Invalid(RuleProblem::EmptyHook) => tr!("alerts.empty_hook"),
+            Self::Invalid(RuleProblem::Source) => tr!("alerts.bad_source"),
+            Self::Invalid(RuleProblem::Field) => tr!("alerts.bad_field"),
+            Self::Invalid(RuleProblem::Regex) => tr!("alerts.bad_regex"),
             Self::Duplicate => tr!("alerts.duplicate"),
             Self::Conflict => tr!("alerts.conflict"),
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Panel {
+    None,
+    Field(usize),
+    Operator(usize),
+    Presets,
+    SavePreset,
+    HookSources,
+    Hooks,
+}
+
+fn hint(message: SharedString, cx: &App) -> gpui::AnyElement {
+    div()
+        .text_caption()
+        .text_color(theme::palette(cx).text_muted)
+        .child(message)
+        .into_any_element()
 }
 
 struct RuleForm {
@@ -97,9 +128,18 @@ struct RuleForm {
     _search: Subscription,
     app: Entity<InputState>,
     label: Entity<InputState>,
-    condition: Condition,
-    include: Entity<InputState>,
-    exclude: Entity<InputState>,
+    hook: bool,
+    hook_id: Entity<InputState>,
+    book: SourceBook,
+    profile: HookSource,
+    previous: std::collections::BTreeMap<Adapter, Draft>,
+    windows_draft: Draft,
+    hook_draft: Draft,
+    panel: Panel,
+    preview: Preview,
+    preset_name: Entity<InputState>,
+    adapt_event: bool,
+    registrations: Vec<String>,
     feedback: Feedback,
     issue: Option<Issue>,
     _load: Task<()>,
@@ -114,7 +154,43 @@ impl RuleForm {
         let draft = original
             .clone()
             .unwrap_or_else(|| NotificationRule::new("", "", Feedback::Single));
-        let apps = sources::choices(&draft.app, Vec::new());
+        let hook = draft.is_hook();
+        let hook_id = input(
+            draft.app.strip_prefix(HOOK_PREFIX).unwrap_or_default(),
+            window,
+            cx,
+        );
+        let book = current(cx).sources;
+        let profile = book.hook(&draft.app).unwrap_or(&book.generic).clone();
+        cx.subscribe(&hook_id, |form, source, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                form.change_source(&typed(&source, cx));
+                if form.panel == Panel::Hooks {
+                    form.refresh_registration(cx);
+                }
+                form.issue = None;
+                cx.notify();
+            }
+        })
+        .detach();
+        let local = Draft::copy(
+            &draft.filter,
+            &draft.preset,
+            hook.then_some(&profile),
+            window,
+            cx,
+        );
+        let (hook_draft, windows_draft) = if hook {
+            (local, Draft::default())
+        } else {
+            (Draft::default(), local)
+        };
+        let selected = if hook {
+            String::new()
+        } else {
+            draft.app.clone()
+        };
+        let apps = sources::choices(&book, &selected, Vec::new());
         let query = input("", window, cx);
         let search = cx.subscribe(&query, |form, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -128,7 +204,7 @@ impl RuleForm {
                 .spawn(async { sources::registered() })
                 .await;
             let _ = editor.update(cx, |form, cx| {
-                form.apps = sources::choices(&form.selected, items);
+                form.apps = sources::choices(&form.book, &form.selected, items);
                 cx.notify();
             });
         });
@@ -136,38 +212,104 @@ impl RuleForm {
             original,
             entry: Entry::Selected,
             apps,
-            selected: draft.app.clone(),
+            app: input(&selected, window, cx),
+            selected,
             query,
             _search: search,
-            app: input(&draft.app, window, cx),
             label: input(&draft.label, window, cx),
-            condition: draft.condition,
-            include: input(&draft.include, window, cx),
-            exclude: input(&draft.exclude, window, cx),
+            hook,
+            hook_id,
+            windows_draft,
+            book,
+            profile,
+            previous: std::collections::BTreeMap::new(),
+            hook_draft,
+            panel: Panel::None,
+            preview: Preview::new(window, cx),
+            preset_name: input("", window, cx),
+            adapt_event: true,
+            registrations: Vec::new(),
             feedback: draft.feedback,
             issue: None,
             _load: load,
         }
     }
 
+    fn change_source(&mut self, id: &str) {
+        let source = self.book.profile(&id.trim().to_lowercase());
+        if source.adapter != self.profile.adapter {
+            self.previous
+                .insert(self.profile.adapter, std::mem::take(&mut self.hook_draft));
+            self.hook_draft = self.previous.remove(&source.adapter).unwrap_or_default();
+            if !matches!(self.panel, Panel::HookSources | Panel::Hooks) {
+                self.panel = Panel::None;
+            }
+        }
+        self.profile.clone_from(source);
+    }
+
+    fn draft(&self) -> &Draft {
+        if self.hook {
+            &self.hook_draft
+        } else {
+            &self.windows_draft
+        }
+    }
+
+    fn draft_mut(&mut self) -> &mut Draft {
+        if self.hook {
+            &mut self.hook_draft
+        } else {
+            &mut self.windows_draft
+        }
+    }
+
+    fn windows_id(&self, cx: &App) -> String {
+        if self.entry == Entry::Manual {
+            typed(&self.app, cx)
+        } else {
+            self.selected.clone()
+        }
+    }
+
+    fn form_focus(&self, window: &mut Window, cx: &mut App) {
+        self.label.update(cx, |s, cx| s.focus(window, cx));
+    }
+
+    fn change(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        self.panel = panel;
+        self.issue = None;
+        cx.notify();
+    }
+
+    fn toggle(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        // Never leave focus on an input that is about to disappear.
+        self.form_focus(window, cx);
+        let next = if self.panel == panel {
+            Panel::None
+        } else {
+            panel
+        };
+        self.change(next, cx);
+    }
+
     fn value(&self, cx: &App) -> NotificationRule {
         NotificationRule {
             id: self.original.as_ref().map_or_default(|r| r.id.clone()),
-            app: if self.entry == Entry::Manual {
-                typed(&self.app, cx)
+            app: if self.hook {
+                hook_app(&typed(&self.hook_id, cx)).unwrap_or_else(|| HOOK_PREFIX.to_owned())
             } else {
-                self.selected.clone()
+                self.windows_id(cx)
             },
             label: typed(&self.label, cx),
-            condition: self.condition,
-            include: typed(&self.include, cx),
-            exclude: typed(&self.exclude, cx),
+            preset: self.draft().preset.clone(),
+            filter: self.draft().value(cx),
             feedback: self.feedback,
         }
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.entry == Entry::Choosing {
+        if !self.hook && self.entry == Entry::Choosing {
             let text = typed(&self.query, cx);
             let mut matching = self.apps.iter().filter(|s| s.matches(&text));
             if let Some(first) = matching.next()
@@ -187,16 +329,18 @@ impl RuleForm {
 
     fn try_save(&self, cx: &mut App) -> Result<(), Issue> {
         let mut draft = self.value(cx);
-        if let Some(issue) = draft.problem() {
-            return Err(Issue::Invalid(issue));
+        if !self.hook && draft.is_hook() {
+            return Err(Issue::Invalid(RuleProblem::Reserved));
         }
         let settings = current(cx);
+        if settings.sources != self.book {
+            return Err(Issue::Conflict);
+        }
+        if let Some(issue) = draft.problem(&settings.sources) {
+            return Err(Issue::Invalid(issue));
+        }
         if settings.rules.iter().any(|r| {
-            r.id != draft.id
-                && r.app.eq_ignore_ascii_case(&draft.app)
-                && r.condition == draft.condition
-                && r.include.to_lowercase() == draft.include.to_lowercase()
-                && r.exclude.to_lowercase() == draft.exclude.to_lowercase()
+            r.id != draft.id && r.app.eq_ignore_ascii_case(&draft.app) && r.filter == draft.filter
         }) {
             return Err(Issue::Duplicate);
         }
@@ -214,7 +358,7 @@ impl RuleForm {
         commit(cx, |settings| {
             if let Some(saved) = settings.rules.iter_mut().find(|r| r.id == draft.id) {
                 saved.clone_from(&draft);
-            } else if draft.needs_text() {
+            } else if !draft.filter.clauses.is_empty() {
                 // Put a specific rule before any existing catch-all.
                 settings.rules.insert(0, draft.clone());
             } else {
@@ -224,10 +368,10 @@ impl RuleForm {
                     .rules
                     .iter()
                     .position(|rule| {
-                        !rule.needs_text()
-                            && openlogi_core::config::notification_haptics::matches_app(
-                                &rule.app, &draft.app, &draft.app,
-                            )
+                        rule.filter.clauses.is_empty()
+                            && settings
+                                .sources
+                                .matches_app(&rule.app, &draft.app, &draft.app)
                     })
                     .unwrap_or(settings.rules.len());
                 settings.rules.insert(before, draft.clone());
@@ -356,6 +500,7 @@ impl RuleForm {
     }
 
     fn start_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel = Panel::None;
         self.entry = Entry::Choosing;
         self.issue = None;
         self.query.update(cx, |input, cx| {
@@ -363,31 +508,6 @@ impl RuleForm {
             input.focus(window, cx);
         });
         cx.notify();
-    }
-
-    fn conditions(&self, cx: &Context<Self>) -> gpui::AnyElement {
-        div()
-            .grid()
-            .grid_cols(3)
-            .w_full()
-            .gap_1()
-            .children(FILTERS.into_iter().map(|condition| {
-                control_button(format!("rule-type-{condition:?}"))
-                    .debug_selector(move || format!("rule-type-{condition:?}"))
-                    .outline()
-                    .w_full()
-                    .min_w_0()
-                    .accessibility_label(condition_label(condition))
-                    .tooltip(condition_label(condition))
-                    .child(div().min_w_0().truncate().child(condition_label(condition)))
-                    .selected(self.condition == condition)
-                    .selected_segment(self.condition == condition, cx)
-                    .on_click(cx.listener(move |form, _, _, cx| {
-                        form.condition = condition;
-                        cx.notify();
-                    }))
-            }))
-            .into_any_element()
     }
 
     fn modes(&self, cx: &Context<Self>) -> gpui::AnyElement {
@@ -407,77 +527,152 @@ impl RuleForm {
             }))
             .into_any_element()
     }
-}
+    fn sources_row(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        let switch =
+            ButtonGroup::new("rule-channel")
+                .outline()
+                .children([false, true].into_iter().map(|hook| {
+                    let id = if hook {
+                        "channel-hook"
+                    } else {
+                        "channel-windows"
+                    };
+                    control_button(id)
+                        .debug_selector(move || id.into())
+                        .label(if hook {
+                            SharedString::from("Hook")
+                        } else {
+                            tr!("alerts.system")
+                        })
+                        .selected(self.hook == hook)
+                        .selected_segment(self.hook == hook, cx)
+                        .on_click(cx.listener(move |form, _, window, cx| {
+                            if hook != form.hook {
+                                form.form_focus(window, cx);
+                                form.hook = hook;
+                                if form.entry == Entry::Choosing {
+                                    form.entry = Entry::Selected;
+                                }
+                                form.preview.open = false;
+                                if hook && typed(&form.hook_id, cx).is_empty() {
+                                    form.change(Panel::HookSources, cx);
+                                    form.hook_id.update(cx, |s, cx| s.focus(window, cx));
+                                } else {
+                                    form.change(Panel::None, cx);
+                                }
+                            }
+                        }))
+                }));
+        let picker = if self.hook {
+            self.hook_status(cx)
+        } else {
+            self.source_field(cx)
+        };
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap_3()
+            .child(switch)
+            .child(div().flex_1().min_w_0().child(picker))
+            .into_any_element()
+    }
 
-fn field(title: SharedString, id: &'static str, control: impl IntoElement) -> gpui::AnyElement {
-    h_flex()
-        .w_full()
-        .gap_3()
-        .child(div().w(rems(6.)).flex_shrink_0().text_body().child(title))
-        .child(
-            div()
-                .debug_selector(|| id.into())
-                .min_w_0()
-                .flex_1()
-                .child(control),
-        )
-        .into_any_element()
+    fn identity(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        h_flex()
+            .w_full()
+            .gap_2()
+            .child(div().text_body().child(tr!("alerts.name")))
+            .child(
+                div()
+                    .debug_selector(|| "rule-name".into())
+                    .flex_1()
+                    .min_w_0()
+                    .child(control_input(&self.label)),
+            )
+            .child(div().ml_2().text_body().child(tr!("alerts.pattern")))
+            .child(self.modes(cx))
+            .into_any_element()
+    }
+
+    fn panel_button(
+        &self,
+        id: &'static str,
+        title: SharedString,
+        panel: Panel,
+        cx: &Context<Self>,
+    ) -> super::Button {
+        control_button(id)
+            .debug_selector(move || id.into())
+            .outline()
+            .label(title)
+            .selected(self.panel == panel)
+            .selected_segment(self.panel == panel, cx)
+            .on_click(cx.listener(move |form, _, window, cx| {
+                form.toggle(panel, window, cx);
+                if form.panel == Panel::Hooks {
+                    form.refresh_registration(cx);
+                }
+                if form.panel == Panel::SavePreset {
+                    form.preview.open = false;
+                    form.preset_name.update(cx, |s, cx| s.focus(window, cx));
+                }
+            }))
+    }
+
+    fn actions(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        let preferences = current(cx);
+        let info = if !preferences.selected(&self.value(cx))
+            && (!self.hook || hook_app(&typed(&self.hook_id, cx)).is_some())
+        {
+            tr!("alerts.inactive")
+        } else if !self.hook && !preferences.windows {
+            tr!("alerts.system_off")
+        } else {
+            tr!("alerts.shared")
+        };
+        h_flex()
+            .w_full()
+            .gap_2()
+            .child(self.sample_button(cx))
+            .child(self.panel_button("rule-store", tr!("alerts.store"), Panel::SavePreset, cx))
+            .child(div().flex_1().min_w_0().child(hint(info, cx)))
+            .into_any_element()
+    }
 }
 
 impl Render for RuleForm {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        localize_placeholder(&self.hook_id, tr!("alerts.hook_id"), window, cx);
         localize_placeholder(&self.query, tr!("alerts.search"), window, cx);
         localize_placeholder(&self.app, tr!("alerts.app_hint"), window, cx);
-        localize_placeholder(&self.label, tr!("alerts.name_hint"), window, cx);
-        localize_placeholder(&self.include, tr!("alerts.include_hint"), window, cx);
-        localize_placeholder(&self.exclude, tr!("alerts.exclude_hint"), window, cx);
-        let pal = theme::palette(cx);
-        let info = if current(cx).windows {
-            tr!("alerts.shared")
+        let name = if self.draft().preset.is_empty() {
+            tr!("alerts.name_hint")
         } else {
-            tr!("alerts.system_off")
+            preset_title(&self.draft().preset)
         };
+        localize_placeholder(&self.label, name, window, cx);
+        let pal = theme::palette(cx);
         let mut body = v_flex()
             .w_full()
             .gap_3()
             .debug_selector(|| "notification-rule-editor".into())
-            .child(div().text_caption().text_color(pal.text_muted).child(info))
-            .child(field(
-                tr!("alerts.app"),
-                "rule-source",
-                self.source_field(cx),
-            ))
-            .child(field(
-                tr!("alerts.name"),
-                "rule-name",
-                control_input(&self.label),
-            ))
-            .child(field(
-                tr!("alerts.condition"),
-                "rule-filter",
-                self.conditions(cx),
-            ))
-            .child(field(
-                tr!("alerts.include"),
-                "rule-include",
-                control_input(&self.include),
-            ))
-            .child(field(
-                tr!("alerts.exclude"),
-                "rule-exclude",
-                control_input(&self.exclude),
-            ))
-            .child(
-                div()
-                    .text_caption()
-                    .text_color(pal.text_muted)
-                    .child(tr!("alerts.filter_hint")),
-            )
-            .child(field(
-                tr!("alerts.pattern"),
-                "rule-feedback",
-                self.modes(cx),
-            ));
+            .child(self.sources_row(cx));
+        if self.hook && self.panel == Panel::HookSources {
+            body = body.child(Self::source_choices(cx));
+        }
+        if self.hook && self.panel == Panel::Hooks {
+            body = body.child(self.hook_help(cx));
+        }
+        body = body
+            .child(self.identity(cx))
+            .child(self.conditions(window, cx))
+            .child(self.actions(cx));
+        if self.panel == Panel::SavePreset {
+            body = body.child(self.store_panel(window, cx));
+        }
+        if self.preview.open {
+            body = body.child(self.test_panel(window, cx));
+        }
         if let Some(issue) = self.issue {
             body = body.child(
                 div()

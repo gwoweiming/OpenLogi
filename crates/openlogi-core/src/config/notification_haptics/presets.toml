@@ -1,0 +1,142 @@
+[titles]
+direct = "alerts.direct"
+mention = "alerts.mention"
+everyone = "alerts.everyone"
+direct_or_mention = "alerts.direct_mention"
+meeting = "alerts.meeting"
+hook_complete = "alerts.complete"
+toast_complete = "alerts.complete"
+hook_approval = "alerts.approval"
+hook_question = "alerts.question"
+toast_input = "alerts.input"
+event_completed = "alerts.completed"
+event_failed = "alerts.failed"
+event_waiting = "alerts.waiting"
+
+# Templates are data. Applying one copies its editable predicates.
+# Templates with a source seed that channel on a fresh installation.
+
+[[preset]]
+id = "hook_complete"
+app = "@hook:codex"
+feedback = "single"
+[preset.filter]
+clauses = [
+    { field = "hook_event_name", op = "equals", value = 'Stop' },
+    { field = "stop_hook_active", op = "not_equals", value = 'true' },
+    { field = "agent_id", op = "missing" },
+]
+
+[[preset]]
+id = "hook_question"
+app = "@hook:codex"
+feedback = "double"
+[preset.filter]
+clauses = [
+    { field = "hook_event_name", op = "equals", value = 'PreToolUse' },
+    { field = "tool_name", op = "equals", value = 'request_user_input,request_user_input_async' },
+    { field = "$card", op = "exists" },
+    { field = "agent_id", op = "missing" },
+]
+
+[[preset]]
+id = "hook_approval"
+app = "@hook:codex"
+feedback = "double"
+[preset.filter]
+clauses = [
+    { field = "hook_event_name", op = "equals", value = 'PermissionRequest' },
+    { field = "$reviewer", op = "equals", value = 'user' },
+    { field = "agent_id", op = "missing" },
+]
+
+[[preset]]
+id = "toast_input"
+app = "@codex"
+feedback = "double"
+[preset.filter]
+clauses = [
+    { field = "text", op = "contains", value = 'approval required,needs your approval,needs your input,waiting for your input,question for you,需要你确认,等待你确认,需要你的批准,需要你的输入,需要你回答,等待审批,请求批准' },
+    { field = "text", op = "excludes", value = 'automatic approval,auto-approved,自动审批,自动批准' },
+]
+
+[[preset]]
+id = "toast_complete"
+app = "@codex"
+feedback = "single"
+[preset.filter]
+clauses = [
+    { field = "text", op = "contains", value = 'task complete,turn complete,finished working,任务完成,任务已完成,已完成任务,已完成回复' },
+    { field = "text", op = "excludes", value = 'automatic approval,auto-approved,自动审批,自动批准,approval required,needs your approval,needs your input,waiting for your input,question for you,需要你确认,等待你确认,需要你的批准,需要你的输入,需要你回答,等待审批,请求批准' },
+]
+
+[[preset]]
+id = "direct"
+app = ""
+feedback = "double"
+[preset.filter]
+clauses = [
+    { field = "text", op = "token", value = '^私聊$,^单聊$,^單聊$,^private message$,^direct message$,^[私聊],^【私聊】,^私聊：,^私聊:,^[单聊],^【单聊】,^[單聊],^【單聊】,^单聊：,^单聊:,^[direct message],^direct message from,^private message from,^[private message]' },
+    { field = "text", op = "not_token", value = '@所有人,@全体成员,@所有成员,@全體成員,@所有成員,@everyone,@all,有人@所有人,有人@全体成员,有人@所有成员,有人@全體成員,有人@所有成員,有人@everyone,有人@all' },
+    { field = "text", op = "not_token", value = '[有人@我],【有人@我】,[有人@你],【有人@你】,[@我],【@我】,[@你],【@你】,[mentioned you],[你被提及],^有人@我,^有人@你,^you were mentioned,^you have been mentioned,mentioned you$,在群聊中@了你$' },
+]
+
+[[preset]]
+id = "mention"
+app = ""
+feedback = "double"
+[preset.filter]
+clauses = [
+    { field = "text", op = "token", value = '[有人@我],【有人@我】,[有人@你],【有人@你】,[@我],【@我】,[@你],【@你】,[mentioned you],[你被提及],^有人@我,^有人@你,^you were mentioned,^you have been mentioned,mentioned you$,在群聊中@了你$' },
+    { field = "text", op = "not_token", value = '@所有人,@全体成员,@所有成员,@全體成員,@所有成員,@everyone,@all,有人@所有人,有人@全体成员,有人@所有成员,有人@全體成員,有人@所有成員,有人@everyone,有人@all' },
+]
+
+[[preset]]
+id = "everyone"
+app = ""
+feedback = "double"
+[preset.filter]
+clauses = [
+    { field = "text", op = "token", value = '@所有人,@全体成员,@所有成员,@全體成員,@所有成員,@everyone,@all,有人@所有人,有人@全体成员,有人@所有成员,有人@全體成員,有人@所有成員,有人@everyone,有人@all' },
+]
+
+[[preset]]
+id = "direct_or_mention"
+app = ""
+feedback = "double"
+[preset.filter]
+clauses = [
+    { field = "text", op = "token", value = '^私聊$,^单聊$,^單聊$,^private message$,^direct message$,^[私聊],^【私聊】,^私聊：,^私聊:,^[单聊],^【单聊】,^[單聊],^【單聊】,^单聊：,^单聊:,^[direct message],^direct message from,^private message from,^[private message],[有人@我],【有人@我】,[有人@你],【有人@你】,[@我],【@我】,[@你],【@你】,[mentioned you],[你被提及],^有人@我,^有人@你,^you were mentioned,^you have been mentioned,mentioned you$,在群聊中@了你$' },
+    { field = "text", op = "not_token", value = '@所有人,@全体成员,@所有成员,@全體成員,@所有成員,@everyone,@all,有人@所有人,有人@全体成员,有人@所有成员,有人@全體成員,有人@所有成員,有人@everyone,有人@all' },
+]
+
+[[preset]]
+id = "meeting"
+app = ""
+feedback = "single"
+[preset.filter]
+clauses = [
+    { field = "text", op = "contains", value = 'meeting reminder,meeting starts,join meeting,会议提醒,会议即将开始,加入会议,會議提醒,加入會議' },
+]
+
+# Examples for programs that pass an event name, or JSON with an event field.
+[[preset]]
+id = "event_completed"
+app = "@hook:*"
+feedback = "single"
+[preset.filter]
+clauses = [{ field = "$event", op = "equals", value = "completed" }]
+
+[[preset]]
+id = "event_failed"
+app = "@hook:*"
+feedback = "double"
+[preset.filter]
+clauses = [{ field = "$event", op = "equals", value = "failed" }]
+
+[[preset]]
+id = "event_waiting"
+app = "@hook:*"
+feedback = "double"
+[preset.filter]
+clauses = [{ field = "$event", op = "equals", value = "waiting" }]

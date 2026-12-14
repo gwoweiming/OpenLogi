@@ -140,6 +140,9 @@ async fn haptic_uses_one_rpc_for_a_pair_and_propagates_refusals() {
         let command = ApiCommand::Haptic(haptic::HapticArgs {
             count: Some(HapticPattern::Double),
             codex_hook: false,
+            hook: None,
+            event: None,
+            dry_run: false,
         });
         let result = run_script(snapshot(), command, vec![step]).await;
         if let Some(code) = code {

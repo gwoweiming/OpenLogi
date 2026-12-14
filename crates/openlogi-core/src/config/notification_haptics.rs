@@ -1,33 +1,80 @@
-//! Shared notification rules, resolved for the physical mouse before matching.
-//! Only the explicit Codex event bridge has fixed keys. Windows rules use stable
-//! IDs so that edits and reordering never move an override to a different app.
+//! One ordered rule book. Windows toasts and named hooks share the same
+//! predicates, UI and device overrides. Presets have no runtime dispatch role.
+mod fields;
+mod filter;
 mod legacy;
 mod sources;
-pub use sources::{BROWSERS, OUTLOOK, WECHAT, WECOM, is_codex, matches_app};
+
+pub use fields::Fields;
+pub use filter::{Clause, Filter, Join, Operator, RuleProblem, WINDOWS_FIELDS, terms};
+pub use sources::{Adapter, AppGroup, Channel, HookSource, SourceBook};
+// Identifiers for pre-configuration formats and the compatible CLI spelling.
+pub use legacy::{BROWSERS, WECOM};
 
 use super::Config;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
-/// End of a top-level Codex turn.
-pub const CODEX_COMPLETE: &str = "codex_complete";
-/// A question card or a request for manual approval.
-pub const CODEX_INPUT: &str = "codex_input";
+/// Local hook identities have their own namespace, separate from Windows IDs.
+pub const HOOK_PREFIX: &str = "@hook:";
+/// Template for any named JSON source. Never a dispatch wildcard.
+pub const HOOK_TEMPLATE: &str = "@hook:*";
+/// The built-in adapter adds the derived reviewer and card fields.
+pub const CODEX_HOOK: &str = "@hook:codex";
+
+/// Validate a source ID before using it in a config key or a copyable command.
+/// IDs never include shell syntax. Display names belong to the rule label.
+#[must_use]
+pub fn hook_app(name: &str) -> Option<String> {
+    source_id(name).map(|id| format!("{HOOK_PREFIX}{id}"))
+}
+
+/// Canonical form of a named input, before adding its transport namespace.
+#[must_use]
+pub fn source_id(name: &str) -> Option<String> {
+    let name = name.trim().to_lowercase();
+    (name.chars().next().is_some_and(char::is_alphanumeric)
+        && name.chars().count() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.')))
+    .then_some(name)
+}
+
+pub(crate) use legacy::split_overrides;
 
 /// Only differences from the application defaults are stored on the device.
 pub type NotificationOverrides = BTreeMap<String, Feedback>;
 
-/// Exactly one path may announce a Codex event.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CodexSource {
-    /// Use lifecycle events and suppress Codex in the toast listener.
-    #[default]
-    Hooks,
-    /// Use only visible Windows notifications.
-    Windows,
-    /// Ignore both sources.
-    Off,
+/// A pause after the first acknowledgement, in milliseconds. The device
+/// still needs time for two replies within the two-second notification budget.
+#[nutype::nutype(
+    const_fn,
+    validate(greater_or_equal = 1, less_or_equal = 1000),
+    default = 160,
+    derive(
+        Clone,
+        Copy,
+        Debug,
+        Default,
+        PartialEq,
+        Eq,
+        Display,
+        TryFrom,
+        Into,
+        Serialize,
+        Deserialize
+    )
+)]
+pub struct DoubleGap(u16);
+
+impl DoubleGap {
+    /// Configured pause. The transport is released during this time.
+    #[must_use]
+    pub fn duration(self) -> std::time::Duration {
+        std::time::Duration::from_millis(u64::from(self.into_inner()))
+    }
 }
 
 /// The number of pulses to request for an allowed application.
@@ -43,162 +90,287 @@ pub enum Feedback {
     Double,
 }
 
-/// Optional text classifiers. These apply to any source, independently of its name.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Condition {
-    /// Accept any notification, subject to the optional keywords.
-    #[default]
-    Any,
-    /// Explicit private-message marker.
-    Direct,
-    /// Explicit personal mention.
-    Mention,
-    /// A message addressed to an entire group.
-    Everyone,
-    /// Direct message or personal mention.
-    DirectOrMention,
-    /// An upcoming meeting reminder.
-    Meeting,
+/// An independent copy of a reusable filter. It never grants notification access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedFilter {
+    /// User-visible name.
+    pub name: String,
+    /// Whether fields refer to a Hook event instead of a Windows toast.
+    pub hook: bool,
+    /// When present, substitute this path with the target sender's event key
+    /// on application. Earlier saved filters always preserve literal paths.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub event_field: String,
+    /// Editable conditions.
+    pub filter: Filter,
 }
 
-/// A single Windows notification rule. The first enabled match wins.
+impl SavedFilter {
+    /// Applying a personal preset copies it and resolves its optional event key.
+    #[must_use]
+    pub fn instantiate(&self, profile: Option<&HookSource>) -> Filter {
+        self.filter
+            .bind_event(&self.event_field, profile.filter(|_| self.hook))
+    }
+}
+
+impl Filter {
+    fn bind_event(&self, original: &str, profile: Option<&HookSource>) -> Self {
+        let mut filter = self.clone();
+        if !original.is_empty()
+            && let Some(source) = profile
+        {
+            for clause in &mut filter.clauses {
+                if clause.field == original {
+                    clause.field.clone_from(&source.event_field);
+                }
+            }
+        }
+        filter
+    }
+}
+
+/// A notification source and its conditions. The first enabled match wins.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NotificationRule {
-    /// Stable, unique key for per-device pulse preferences.
+    /// Stable key for the pulse overrides of each mouse.
     pub id: String,
-    /// Exact Windows name, AppUserModelID or an application group.
+    /// Windows identity or source group, or the local Hook channel.
     pub app: String,
-    /// Optional user-facing name. Never used for matching.
+    /// Optional display label, independent of filtering.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
-    /// Optional content classifier.
-    #[serde(default)]
-    pub condition: Condition,
-    /// Match any comma-separated substring. Empty accepts all.
+    /// Display hint for a built-in template. Never used for matching.
     #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub include: String,
-    /// Veto this rule if any listed substring appears.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub exclude: String,
-    /// Default for mice that have not overridden this rule.
+    pub preset: String,
+    /// The actual matching logic, including all template conditions.
+    pub filter: Filter,
+    /// Default pattern for this rule.
     pub feedback: Feedback,
 }
 
 impl NotificationRule {
-    /// Make a source-only rule.
+    /// Create a source-only rule.
     #[must_use]
     pub fn new(id: &str, app: &str, feedback: Feedback) -> Self {
         Self {
             id: id.to_owned(),
             app: app.to_owned(),
-            feedback,
             label: String::new(),
-            condition: Condition::Any,
-            include: String::new(),
-            exclude: String::new(),
+            preset: String::new(),
+            filter: Filter::default(),
+            feedback,
         }
     }
 
-    /// Whether the listener needs text to evaluate this rule.
+    /// Whether the Windows listener needs to request the text elements.
     #[must_use]
     pub fn needs_text(&self) -> bool {
-        self.condition != Condition::Any
-            || !self.include.trim().is_empty()
-            || !self.exclude.trim().is_empty()
+        self.filter
+            .clauses
+            .iter()
+            .any(|c| matches!(c.field.as_str(), "text" | "title" | "body"))
     }
 
-    /// Reject empty identities, reserved channels and accidental empty filters.
+    /// Which channel owns this rule.
     #[must_use]
-    pub fn problem(&self) -> Option<RuleProblem> {
+    pub fn is_hook(&self) -> bool {
+        self.app.starts_with(HOOK_PREFIX)
+    }
+
+    /// Check the source and each predicate before committing a draft.
+    #[must_use]
+    pub fn problem(&self, sources: &SourceBook) -> Option<RuleProblem> {
         if self.app.trim().is_empty() {
             return Some(RuleProblem::Empty);
         }
-        if is_codex(&self.app, &self.app) {
+        if !self.is_hook() && sources.is_alias(&self.app, &self.app) {
             return Some(RuleProblem::Reserved);
         }
-        if [&self.include, &self.exclude]
-            .into_iter()
-            .any(|s| !s.trim().is_empty() && terms(s).next().is_none())
-        {
-            return Some(RuleProblem::Terms);
+        if self.is_hook() {
+            let Some(source) = sources.hook(&self.app) else {
+                return Some(RuleProblem::Source);
+            };
+            if source.require_filter && self.filter.clauses.is_empty() {
+                return Some(RuleProblem::EmptyHook);
+            }
         }
-        None
+        self.filter
+            .clauses
+            .iter()
+            .find_map(|c| c.problem(self.is_hook()))
+    }
+
+    /// Expand template variables into plain fields once. No preset or
+    /// template lookup occurs while matching an incoming event.
+    #[must_use]
+    pub fn instantiate(&self, profile: Option<&HookSource>) -> Filter {
+        self.filter.bind_event("$event", profile)
+    }
+
+    /// Only a digest of the rule identity and its conditions leaves the CLI.
+    /// A change to the source or filter invalidates an in-flight match. The
+    /// label and pulse count may change without invalidating a match.
+    #[cfg(feature = "fs")]
+    #[must_use]
+    pub fn match_key(&self, sources: &SourceBook) -> Option<[u8; 32]> {
+        use sha2::{Digest as _, Sha256};
+        let profile = sources.hook(&self.app)?;
+        let encoded = serde_json::to_vec(&(
+            &self.id,
+            &self.app,
+            &self.filter,
+            profile.adapter,
+            &profile.event_field,
+            profile.require_event,
+            profile.require_filter,
+        ))
+        .ok()?;
+        Some(Sha256::digest(encoded).into())
     }
 }
 
-/// Invalid fields the rule editor can highlight before saving.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RuleProblem {
-    /// No application selected.
-    Empty,
-    /// The dedicated event channel already owns this application.
-    Reserved,
-    /// A filter consists entirely of separators.
-    Terms,
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Catalog {
+    titles: BTreeMap<String, String>,
+    preset: Vec<NotificationRule>,
 }
 
-/// The editor and agent accept both Western and Chinese separators.
-pub fn terms(list: &str) -> impl Iterator<Item = &str> {
-    list.split([',', '，', ';', '；'])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+fn catalog() -> &'static Catalog {
+    static PRESETS: OnceLock<Catalog> = OnceLock::new();
+    PRESETS.get_or_init(|| {
+        let mut catalog =
+            toml::from_str::<Catalog>(include_str!("notification_haptics/presets.toml"))
+                .unwrap_or_default();
+        for rule in &mut catalog.preset {
+            rule.preset.clone_from(&rule.id);
+        }
+        catalog
+    })
 }
 
-/// Local rules for desktop applications. No notification history is persisted.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Source and filter defaults bundled with the app. Applying one copies its predicates.
+#[must_use]
+pub fn presets() -> &'static [NotificationRule] {
+    &catalog().preset
+}
+
+/// Presentation metadata only. Unknown keys remain valid rule labels.
+#[must_use]
+pub fn preset_title_key(id: &str) -> Option<&'static str> {
+    catalog().titles.get(id).map(String::as_str)
+}
+
+/// Local preferences. No notification contents or event history are saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "legacy::Stored")]
 pub struct NotificationHaptics {
-    /// Explicit permission to start the local Windows notification listener.
+    /// Distinguishes an intentionally empty rule book from older settings
+    /// whose Codex preferences were stored outside the rule list.
+    pub rule_format: u8,
+    /// Explicit permission to start the Windows listener.
     pub windows: bool,
-    /// Source of Codex reminders.
-    pub codex: CodexSource,
-    /// Codex completion defaults to one pulse for existing hooks.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub codex_complete: Option<Feedback>,
-    /// Questions and approvals default to two pulses.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub codex_input: Option<Feedback>,
-    /// Ordered Windows rules shared across mice.
+    /// Shared by Windows alerts, Hook alerts and manual notification previews.
+    pub double_gap_ms: DoubleGap,
+    /// Per-source channel, input settings and Windows aliases.
+    pub sources: SourceBook,
+    /// Ordered application and Hook rules.
     pub rules: Vec<NotificationRule>,
+    /// Personal filters which can be copied into new rules.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved_filters: Vec<SavedFilter>,
+}
+
+impl Default for NotificationHaptics {
+    fn default() -> Self {
+        Self {
+            rule_format: 3,
+            windows: false,
+            double_gap_ms: DoubleGap::default(),
+            sources: SourceBook::default(),
+            rules: presets()
+                .iter()
+                .filter(|p| !p.app.is_empty() && p.app != HOOK_TEMPLATE)
+                .cloned()
+                .collect(),
+            saved_filters: Vec::new(),
+        }
+    }
 }
 
 impl NotificationHaptics {
-    /// Resolve legacy Codex counts in one place for both notification sources.
-    /// A stale row for a deleted rule is always silent.
+    /// Named inputs include configured profiles and rules that inherit defaults.
     #[must_use]
-    pub fn feedback(&self, id: &str) -> Feedback {
-        match id {
-            CODEX_COMPLETE => self.codex_complete.unwrap_or(Feedback::Single),
-            CODEX_INPUT => self.codex_input.unwrap_or(Feedback::Double),
-            _ => self.rule(id).map_or(Feedback::Off, |r| r.feedback),
-        }
+    pub fn hook_ids(&self) -> std::collections::BTreeSet<&str> {
+        self.sources
+            .hooks
+            .keys()
+            .map(String::as_str)
+            .chain(
+                self.rules
+                    .iter()
+                    .filter_map(|r| r.app.strip_prefix(HOOK_PREFIX)),
+            )
+            .collect()
     }
 
-    /// Find the current rule by identity, independent of list order.
+    /// Resolve a mode by stable rule ID. Deleted or stale rows are silent.
+    #[must_use]
+    pub fn feedback(&self, id: &str) -> Feedback {
+        self.rule(id).map_or(Feedback::Off, |r| r.feedback)
+    }
+
+    /// Find a rule independent of order.
     #[must_use]
     pub fn rule(&self, id: &str) -> Option<&NotificationRule> {
         self.rules.iter().find(|r| r.id == id)
     }
 
-    /// Omit the table entirely on an unconfigured installation.
+    /// Keep the table absent on unconfigured installations.
     #[must_use]
     pub fn is_default(&self) -> bool {
         self == &Self::default()
     }
 
-    /// Do not subscribe or request access with an empty allow list.
+    /// The device page and the agent follow the same channel selection.
+    #[must_use]
+    pub fn selected(&self, rule: &NotificationRule) -> bool {
+        self.sources.selected(rule)
+    }
+
+    /// Do not access Windows notifications just for Hook rules.
     #[must_use]
     pub fn listens(&self) -> bool {
         self.windows
-            && ((self.codex == CodexSource::Windows
-                && (self.feedback(CODEX_COMPLETE) != Feedback::Off
-                    || self.feedback(CODEX_INPUT) != Feedback::Off))
-                || self
-                    .rules
-                    .iter()
-                    .any(|r| r.feedback != Feedback::Off && r.problem().is_none()))
+            && self.rules.iter().any(|r| {
+                self.selected(r)
+                    && !r.is_hook()
+                    && r.feedback != Feedback::Off
+                    && !r.app.trim().is_empty()
+            })
+    }
+
+    /// Apply the mouse's effective settings in the current rule order. Refuse
+    /// stale requests. The Codex channel selector never mutes other apps.
+    #[cfg(feature = "fs")]
+    #[must_use]
+    pub fn hook_feedback(&self, matches: &[[u8; 32]]) -> Feedback {
+        if matches.is_empty() {
+            return Feedback::Off;
+        }
+        self.rules
+            .iter()
+            .find(|r| {
+                r.is_hook()
+                    && self.selected(r)
+                    && r.feedback != Feedback::Off
+                    && r.match_key(&self.sources)
+                        .is_some_and(|key| matches.contains(&key))
+            })
+            .map_or(Feedback::Off, |r| r.feedback)
     }
 }
 
@@ -213,12 +385,6 @@ impl Config {
             .get(key)
             .and_then(|d| d.notification_feedback.as_ref())
         {
-            if let Some(&value) = overrides.get(CODEX_COMPLETE) {
-                settings.codex_complete = Some(value);
-            }
-            if let Some(&value) = overrides.get(CODEX_INPUT) {
-                settings.codex_input = Some(value);
-            }
             for rule in &mut settings.rules {
                 if let Some(&value) = overrides.get(&rule.id) {
                     rule.feedback = value;
@@ -231,7 +397,7 @@ impl Config {
     /// Selecting the application value makes this mouse follow future changes.
     pub fn set_notification_feedback(&mut self, key: &str, id: &str, mode: Feedback) {
         let defaults = &self.app_settings.notification_haptics;
-        if !matches!(id, CODEX_COMPLETE | CODEX_INPUT) && defaults.rule(id).is_none() {
+        if defaults.rule(id).is_none() {
             return;
         }
         if defaults.feedback(id) == mode {
@@ -253,10 +419,7 @@ impl Config {
     pub fn set_notification_haptics(&mut self, next: NotificationHaptics) {
         for device in self.devices.values_mut() {
             if let Some(overrides) = &mut device.notification_feedback {
-                overrides.retain(|id, mode| {
-                    (matches!(id.as_str(), CODEX_COMPLETE | CODEX_INPUT) || next.rule(id).is_some())
-                        && next.feedback(id) != *mode
-                });
+                overrides.retain(|id, mode| next.rule(id).is_some() && next.feedback(id) != *mode);
                 if overrides.is_empty() {
                     device.notification_feedback = None;
                 }

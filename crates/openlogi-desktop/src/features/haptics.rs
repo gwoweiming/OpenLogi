@@ -10,6 +10,8 @@
 
 #[cfg(target_os = "windows")]
 mod notifications;
+#[cfg(target_os = "windows")]
+mod rules;
 
 use gpui::{
     AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, Render, Styled,
@@ -83,6 +85,10 @@ fn snap_to_quarter(intensity: HapticIntensity) -> HapticIntensity {
 pub struct HapticsPanel {
     intensity: Option<IntensitySlider>,
     #[cfg(target_os = "windows")]
+    groups_visible: bool,
+    #[cfg(target_os = "windows")]
+    organizing: Option<DeviceKey>,
+    #[cfg(target_os = "windows")]
     preview: Option<notifications::Preview>,
     #[cfg(target_os = "windows")]
     preview_task: Option<gpui::Task<()>>,
@@ -101,6 +107,10 @@ impl HapticsPanel {
         });
         Self {
             intensity: None,
+            #[cfg(target_os = "windows")]
+            groups_visible: false,
+            #[cfg(target_os = "windows")]
+            organizing: None,
             #[cfg(target_os = "windows")]
             preview: None,
             #[cfg(target_os = "windows")]

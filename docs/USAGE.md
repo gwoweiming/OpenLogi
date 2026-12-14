@@ -154,21 +154,56 @@ the ring and notification pulses. Run `openlogi diag haptics` without
 options to inspect the device. The diagnostic write flags affect hardware
 directly and do not save preferences.
 
-On Windows, enable the listener in **Settings → Notifications & haptics**.
-Under **Haptics → Notification pulses → Add rule**, choose an app, optional
-filters and a pulse count. Use **Manage rules** to edit, reorder or delete
-[notification rules](CONFIGURATION.md#notification-rules). The first enabled
-match wins. The existing agent handles notifications. The mouse
+On Windows open **Haptics → Notification rules → Add rule**. Select
+**Windows notifications** or **Hook**, choose a preset or add your own
+conditions and set the default pulse count. **Try sample** checks only the
+draft. Use **Organize** to change the shared [rule order](CONFIGURATION.md#notification-rules).
+Choose a pulse count directly in the list to override it for this mouse.
+
+On the same tab, **Notification sources** contains the Windows listener,
+notification access, app groups, the per-app interval and Hook sources.
+The first enabled match wins. The existing agent delivers the pulses. The mouse
 controls and hardware support in this fork build on
 [OpenLogi #1992](https://github.com/AprilNEA/OpenLogi/pull/1992) and
 [#1998](https://github.com/AprilNEA/OpenLogi/pull/1998).
 
-The agent leaves the device's haptic settings alone. A double starts its
-265 ms pause after the first acknowledgement. The agent releases the
-transport during that pause. A busy Actions Ring, concurrent notification
+Use **Double-pulse gap** beside the rule list to adjust the pause after
+the first acknowledgement. The default is 160 ms. This applies to double
+notifications, tests and `--count 2`. It leaves single pulses, ring feedback
+and the Windows per-app interval unchanged. The agent releases the device
+transport during the pause. A busy Actions Ring, concurrent notification
 or ambiguous device selection can prevent the notification. Check the
 JSON result before assuming both requests were acknowledged. A timeout
 can happen after a pulse has played, so avoid automatic retries.
+
+#### Any local app or script
+
+Use a distinct source ID per sender. Add a **Hook** rule with ID `build`,
+apply **Failed**, choose the default pulse count and save. Configure your
+application to run the command in **Hook setup**. The first example passes an
+event name. The second feeds equivalent JSON on stdin in PowerShell.
+
+```powershell
+openlogi api haptic --hook build --event failed
+'{"event":"failed","job":{"branch":"main"}}' | openlogi api haptic --hook build
+```
+
+The input can be any UTF-8 JSON object or array up to 8 MiB. Use dotted paths
+such as `job.branch` or `steps.0.status`. The simple form reads no stdin and
+synthesizes one field whose name comes from this source's profile.
+For example, set the event field to `action` to send `{"action":"failed"}`.
+No app-specific plugin or background helper is needed.
+
+Append `--dry-run` to either `--hook` command to return a small diagnostic
+such as `{"valid":true,"matches":1}`. This reports valid input and matching
+conditions on the selected route, before per-mouse overrides, priority and
+quiet mode. No agent call is made. The live Hook returns `{}`, including when
+there is no matching rule. Never put secrets in a command line.
+
+#### Codex integration
+
+The existing `--codex-hook` command remains compatible with the named
+`--hook codex` source. Its default event field is `hook_event_name`.
 
 For [Codex hooks](https://learn.chatgpt.com/docs/hooks), merge these entries
 into your user `hooks.json` and review them with `/hooks`. Use a trusted
@@ -196,26 +231,34 @@ absolute path to the CLI if it is outside the hook's search path.
 }
 ```
 
-By default in hook mode, a top-level `Stop` requests one pulse. A matching
-`PreToolUse` requests two for a structured question card. Questions in
-ordinary chat text do not trigger this rule. Continued stops,
-subagent events and malformed input are ignored. A `PermissionRequest`
-can also arrive before automatic review. To avoid a false alert, the CLI
-only requests two pulses when the current turn names `user` as its
-`approvals_reviewer`.
+These registrations cover the default rules. A top-level `Stop` requests
+one pulse, a structured question card two, and a verified manual approval
+two. The defaults skip ordinary chat questions, subagents, continued stops
+and automatic approvals. All of these event, tool and field checks can be
+changed or removed independently in **Edit rule**.
 
-For permission events only, the CLI checks the latest `turn_context` in
-the matching local session file under `$CODEX_HOME/sessions` (default
-`~/.codex/sessions`). It reads backwards once, up to 8 MiB. No transcript
-content is stored or sent to the agent. Only the pulse pattern crosses IPC.
-Codex's transcript format can change. Missing or unrecognized context stays
-silent, as does a turn configured for automatic review even if it later
-asks a person. The hook returns `{}` even when feedback is unavailable,
-leaving approval and continuation to Codex.
+Conditions can reference any field delivered by Codex, including nested
+values such as `tool_input.questions.0.title`. To receive another event or
+tool, configure the corresponding entry or matcher in Codex and review it
+there. **Hook setup** shows the local user entries for this command. It
+does not modify Codex settings or grant trust.
+
+When a rule needs `$reviewer`, the CLI verifies the current session and turn
+from the latest local `turn_context` under `$CODEX_HOME/sessions` (default
+`~/.codex/sessions`). The read is bounded to 8 MiB. The default approval
+rule requires `user`. Missing context and `auto_review` stay silent, including
+a turn that later escalates to a person. Changing that condition changes
+which approvals qualify.
+
+The CLI evaluates the local JSON and sends only the matching rule digests to
+the agent. The agent checks these against its current rules and per-mouse
+patterns. Neither event text nor transcript contents travel over IPC. The
+command returns `{}` even if feedback is unavailable. Codex retains control
+of approvals and continuation.
 
 ### Output and compatibility
 
-Except for the hook response above, the API uses the following JSON envelope.
+Except for the Hook responses above, the API uses the following JSON envelope.
 After arguments parse, stdout contains exactly one JSON object and a newline.
 Success exits with status **0**; runtime failure exits with status **1**:
 

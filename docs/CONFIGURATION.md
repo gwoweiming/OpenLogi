@@ -381,80 +381,175 @@ Common device fields are:
 
 ### Notification rules
 
-On Windows, open **Settings → Notifications & haptics** and enable Windows
-notifications. In that window or under **Haptics → Notification pulses**,
-choose **Add rule**. Select a registered notification source by name or ID.
-If the app is missing, use **Enter manually** and enter the exact Windows
-display name or AppUserModelID. In-app banners that never reach Windows
-cannot trigger a pulse.
+Open a supported mouse on Windows and select **Haptics**. The same tab
+contains the hardware controls, **Notification rules** and **Notification
+sources**. Choose **Add rule** and select one of two inputs.
 
-Choose a notification type and optionally a rule name, include terms and
-exclusions. The default pulse count applies across mice. On the mouse page,
-choose Off, One pulse or Two pulses to override it for that mouse and use
-**Test** to preview the result. A preview requires an online mouse with the
-engine on and a nonzero intensity. It neither writes the hardware settings
-nor simulates a Windows notification.
+- **Windows notifications** uses a registered application. Search by name or
+  ID, or enter an exact display name or AppUserModelID manually. Enable the
+  Windows listener separately. In-app banners that never reach Windows cannot
+  trigger a pulse.
+- **Hook** accepts events from a named app or script. Type a new source ID or
+  choose an existing one. **Hook setup** copies a command that accepts JSON on
+  stdin or a simple event name. Configure the sender to run that command.
+  For sample commands see [Haptic notifications](USAGE.md#haptic-notifications).
+  OpenLogi runs no additional service and opens no network port.
 
-In **Manage rules**, place more specific rules first. The first enabled
-match wins. A new filtered rule starts at the top and an unfiltered one
-starts at the bottom unless a group-wide fallback already covers that app.
-An exclusion skips only that rule. To silence a term everywhere, exclude it
-from any fallback rule too. The editor checks for duplicate filters. It does
-not enable the listener automatically.
+Start with **Use preset** or **Add condition**. For example, copy **Mentions
+of me** and add a condition that the title must contain the project name.
+Every predicate is editable, including those for Codex. **Save as preset**
+copies conditions to your library for this source type. When saving a
+Hook filter you can adapt the event key to each sender. A preset saved with
+`event = failed` can populate `action = failed` on a second sender.
+All other paths stay literal. Applying or deleting a preset leaves existing
+rules unchanged. Saving a preset is independent of saving the rule.
 
-For example, these two rules for the same app play a double pulse for failed
-builds and a single pulse for other builds. Both ignore test runs.
+Use **All** to require every condition or **Any** to accept one.
+**Try sample** evaluates the draft on a sample title and body or on a JSON
+sample. Sample paths are offered in the field picker. This checks just the filter, without sending a
+pulse, changing the configuration or retaining the sample. For a simulated
+manual approval use `{"hook_event_name":"PermissionRequest","$reviewer":"user"}`.
+Real events cannot supply that reviewer value.
+
+Use **Organize** on the same list to reorder, edit or delete rules, including
+those on inactive channels. Return with **Done**. Put specific rules first.
+The first enabled match wins.
+An exclusion skips just that rule. To silence a term everywhere, exclude it
+from fallbacks too. Each mouse can override the default number of pulses
+and use **Test** with an online device, the haptic engine enabled and nonzero
+intensity. Removing a rule removes its per-mouse overrides.
+
+**Double-pulse gap** sets the pause after the first acknowledgement for all
+double alerts and previews. The `double_gap_ms` value defaults to 160 and
+accepts integers between 1 and 1000. Very short gaps may feel like a single
+pulse. This is independent of the Windows per-app alert interval.
+
+#### Sources and delivery
+
+Under **Notification sources**, choose **Add Hook** or edit a sender. A new ID used
+directly in a rule inherits the generic profile. IDs use 1–64 letters or
+digits with optional dots, dashes and underscores, starting with a letter
+or digit. Matching uses the lowercased source ID supplied to the command.
+JSON cannot change that identity.
+
+- Give a source an optional display name. Set the event field for `--event`
+  and the list of suggested paths. Existing conditions keep their original
+  paths. You can require a nonempty event name or at least one condition.
+- Optionally link a Windows application name, ID or alias group. Select
+  **Hook**, **Windows** or **Off** to choose one route or mute both. Each
+  route has independent rules. A paired application does not fall through to
+  unrelated Windows rules, even when its channel is off. Windows also needs
+  the global listener enabled. Other apps' settings are independent.
+- Use **App groups** to edit or add lists of Windows identities. Use one exact
+  name or ID, ID prefix or ID suffix per line. Any match selects the group.
+  Rules and a sender's `windows_app` refer to its stable ID, such as `@tools`.
+  To delete a group, first unlink any rules and Hook sources that use it.
+- **Per-app alert interval** controls the minimum gap between two Windows
+  alerts from the same app. Set it to zero to remove this limit. This has no
+  effect on Hook alerts or on device availability checks.
+- Defaults for new configurations come from
+  [sources.toml](../crates/openlogi-core/src/config/notification_haptics/sources.toml)
+  and [presets.toml](../crates/openlogi-core/src/config/notification_haptics/presets.toml).
+  Edit the live settings in the tab or the user configuration. Adding a new
+  application or template never requires modifying the bundled files.
+- A new sender uses the JSON adapter. The bundled Codex profile also supplies
+  trusted reviewer and card fields. Its **Hook setup** shows entries for this
+  command in the user's `hooks.json`. Codex owns registration and trust.
+
+#### Stored conditions
+
+This example defines one Windows rule and one Hook rule. In an existing
+file keep the other rule entries you want. A version 3 list, including an
+empty list, describes the entire rule book.
 
 ```toml
 [app_settings.notification_haptics]
+rule_format = 3
 windows = true
-codex = "hooks"
+double_gap_ms = 160
+
+[app_settings.notification_haptics.sources]
+windows_cooldown_secs = 5
+
+[app_settings.notification_haptics.sources.hooks.builder]
+label = "Build service"
+event_field = "action"
+fields = ["action", "job.branch"]
+field_labels = { "job.branch" = "Branch" }
+windows_app = "Build Monitor"
+channel = "hooks"
 
 [[app_settings.notification_haptics.rules]]
 id = "failed"
 app = "Build Monitor"
 label = "Build failure"
-condition = "any"
-include = "failed,timeout"
-exclude = "test run"
 feedback = "double"
+[app_settings.notification_haptics.rules.filter]
+join = "all"
+clauses = [
+    { field = "title", op = "contains", value = "failed,timeout" },
+    { field = "body", op = "excludes", value = "test run" },
+]
 
 [[app_settings.notification_haptics.rules]]
-id = "other"
-app = "Build Monitor"
-exclude = "test run"
+id = "done"
+app = "@hook:builder"
+label = "Release built"
 feedback = "single"
+[app_settings.notification_haptics.rules.filter]
+join = "all"
+clauses = [
+    { field = "action", op = "equals", value = "completed" },
+    { field = "job.branch", op = "starts_with", value = "release/" },
+]
 ```
 
-- `rules` is an ordered array. Use a unique, non-empty `id`. Renaming or
-  reordering a rule retains overrides by ID in the physical mouse's
-  `notification_feedback` table. Reset a row to follow its default. Deleting
-  a rule removes its overrides. The two reserved keys `codex_complete` and
-  `codex_input` default to one and two pulses respectively.
-- `app` matches an exact case-insensitive Windows name or ID. The optional
-  source groups `@browsers`, `@wecom`, `@wechat` and `@outlook` also recognize
-  aliases. Users can create rules for individual apps within these groups.
-- `condition` defaults to `any`. Other filters are `direct`, `mention`,
-  `everyone`, `direct_or_mention` and `meeting`. These require recognizable
-  text. For example, a sender name alone does not prove a direct message.
-  The chat filters recognize explicit markers like `[私聊]`, `[有人@我]` and
-  `@所有人`. A group-wide mention takes priority over a personal mention.
-- `include` and `exclude` search the title and body for case-insensitive
-  substrings. Separate alternatives with commas or semicolons. An empty
-  include list is unrestricted. Any excluded term vetoes that rule.
+For the **builder** source above, `{"action":"completed","job":{"branch":"release/1"}}`
+matches on the Hook route. Switching to Windows activates the Build Monitor rule.
+Preserve existing profiles like `sources.hooks.codex` when adding your own.
+
+- `id` is a stable, unique key. The old `codex_complete` and `codex_input`
+  keys are reserved for migration. A `label` or `preset` supplies display
+  text only. Each rule owns its filter. User templates live under
+  `saved_filters` with a `name`, `hook` flag and the same `filter` structure.
+  The optional `event_field` marks the exact field to adapt when copying
+  between senders. Omitting it preserves every field literally.
 - `feedback` is `off`, `single` or `double`. Disabled rules are skipped.
-  Windows listening defaults to off. Older flat preferences are converted
-  in memory and written in the new format on the next configuration save.
-  An empty rule list stays empty.
-- `codex` selects exactly one source. The default `hooks` uses configured
-  [Codex hooks](USAGE.md#haptic-notifications) even with Windows listening
-  disabled. `windows` matches recognizable completion and input prompts
-  in Windows notifications and ignores hooks. `off` silences both.
-- The agent uses Windows notification access to filter sources locally.
-  It reads text only for enabled rules requiring it and saves no notification
-  content. It skips existing alerts at startup, drops stale events and
-  limits each Windows app to one alert per five seconds. Windows quiet
-  modes and full-screen applications can also suppress Codex hook feedback.
+  The device table's `notification_feedback` maps rule IDs to overrides.
+  Legacy settings migrate in memory on load and are written on the next save.
+  A combined question/approval preference carries over to both new rules.
+- `sources.hooks.<id>.channel` selects `hooks`, `windows` or `off`.
+  The default Codex source pairs `@hook:codex` with `@codex`, using Hook events
+  even if Windows listening is disabled. Inactive channel rules are retained.
+- For Windows, `app` matches a name or ID case-insensitively. Optional groups
+  `@browsers`, `@wecom`, `@wechat` and `@outlook` include aliases. Fields are
+  `text` (title and body on separate lines), `title`, `body`, `app_name` and
+  `app_id`. An empty filter accepts every notification from this source.
+- In `sources.hooks.<id>`, `fields` are suggestions for the editor.
+  `field_labels` maps paths to optional display names. Neither list limits
+  which fields may be used.
+- For Hooks, use a JSON key or dotted path
+  such as `tool_input.questions.0.title`. Array indices start at zero. For Codex, the
+  derived field `$card` has value `true` for a valid structured question card
+  and is absent otherwise. `$reviewer` is the locally verified reviewer.
+- `join` defaults to `all`. With `any`, a single true condition is enough,
+  including a negative condition. For text use `contains`, `excludes`,
+  `equals`, `not_equals`, `starts_with`, `ends_with`, `token` or `not_token`.
+  Separate alternatives with commas or semicolons. A negative condition
+  requires none to match. Prefix and suffix comparisons check each line.
+  Text comparisons ignore case.
+- Markers use literal text and boundaries. `^` anchors a marker to the start
+  of a line and `$` to its end. For example, `^[私聊]` checks the prefix and
+  `@all` will not match `@allison`. The chat presets rely on explicit markers.
+  A sender name alone does not prove a direct message.
+- `regex` and `not_regex` take one bounded regular expression, including any
+  commas. The defaults are case-insensitive and multiline. `exists` and
+  `missing` take no value. Nulls and empty values count as missing.
+- Windows listening defaults to off. The agent reads text locally only for
+  selected rules requiring it. It skips old alerts at startup.
+  `sources.windows_cooldown_secs` defaults to 5 and accepts whole seconds
+  from 0 through 65535. Windows quiet modes and full-screen applications
+  can also suppress Hook feedback.
 
 ### Disabled keys
 

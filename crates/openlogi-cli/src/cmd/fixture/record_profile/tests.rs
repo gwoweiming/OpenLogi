@@ -483,6 +483,14 @@ impl Agent for TestAgent {
         unreachable!("profile capture is read-only")
     }
 
+    async fn notify_hook_matches(
+        self,
+        _: TarpcContext,
+        _: Vec<[u8; 32]>,
+    ) -> Result<(), openlogi_ipc::HapticNotificationError> {
+        Err(openlogi_ipc::HapticNotificationError::Unavailable)
+    }
+
     async fn notify_codex(
         self,
         _: TarpcContext,

@@ -792,7 +792,9 @@ impl From<RawDeviceConfig> for DeviceConfig {
             gaming_key_mode: raw.gaming_key_mode,
             g_key_profile_names: raw.g_key_profile_names,
             haptics: raw.haptics,
-            notification_feedback: raw.notification_feedback,
+            notification_feedback: super::notification_haptics::split_overrides(
+                raw.notification_feedback,
+            ),
         }
     }
 }

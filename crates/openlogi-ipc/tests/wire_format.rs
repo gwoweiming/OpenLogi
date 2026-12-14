@@ -618,6 +618,13 @@ fn action_ring_types() {
         "3d01",
     );
     assert_wire(&AgentResponse::NotifyCodex(Ok(())), "3d00");
+    assert_wire(
+        &AgentRequest::NotifyHookMatches {
+            keys: vec![[1; 32]],
+        },
+        "3f010101010101010101010101010101010101010101010101010101010101010101",
+    );
+    assert_wire(&AgentResponse::NotifyHookMatches(Ok(())), "3f00");
     for (error, golden) in [
         (HapticNotificationError::Unavailable, "3a0100"),
         (HapticNotificationError::Ambiguous, "3a0101"),

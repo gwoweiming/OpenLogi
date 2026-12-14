@@ -1,13 +1,10 @@
 //! Notification patterns for the selected mouse. Each row edits one override
 //! and previews it without writing the device's haptic configuration.
 use super::HapticsPanel;
+use super::rules::{self, MODES, add_button, mode_label, open_editor, rule_label};
 use crate::state::{AppState, DeviceKey};
 use crate::ui::components::{PanelCard, control_button};
 use crate::ui::theme::{self, SelectableStyle as _, Typography as _};
-use crate::windows::settings::notifications::{
-    MODES, add_button, mode_label, open_editor, rule_label,
-};
-use crate::windows::settings::{SettingsPage, open_at};
 use gpui::{
     App, Context, InteractiveElement as _, IntoElement, ParentElement, Rems, SharedString, Styled,
     div, prelude::FluentBuilder as _, px, rems,
@@ -17,7 +14,7 @@ use gpui_kit::component::{
     Disableable as _, IconName, Selectable as _, button::ButtonGroup, h_flex, v_flex,
 };
 use openlogi_core::config::notification_haptics::{
-    CODEX_COMPLETE, CODEX_INPUT, CodexSource, Feedback, NotificationRule,
+    Feedback, NotificationHaptics, NotificationRule,
 };
 use std::time::Duration;
 
@@ -81,42 +78,35 @@ impl HapticsPanel {
         let pal = theme::palette(cx);
         let busy = self.preview.as_ref().is_some_and(|p| p.sent.is_none());
         let preview = self.preview.as_ref().filter(|p| p.key == *key);
-        let hint = if !ready {
-            Some(tr!("alerts.preview_hint"))
-        } else if !rules.windows {
-            Some(tr!("alerts.system_off"))
-        } else if rules.codex == CodexSource::Off {
-            Some(tr!("alerts.codex_off"))
-        } else {
-            None
-        };
-        let mut body = v_flex()
-            .debug_selector(|| "notification-patterns".into())
-            .w_full()
-            .gap_3()
-            .when_some(hint, |panel, text| {
-                panel.child(div().text_caption().text_color(pal.text_muted).child(text))
-            });
-        let mut rows = vec![
-            (CODEX_COMPLETE, tr!("alerts.complete"), None),
-            (CODEX_INPUT, tr!("alerts.input"), None),
-        ];
-        rows.extend(
-            rules
-                .rules
-                .iter()
-                .map(|r| (r.id.as_str(), rule_label(r), Some(r))),
-        );
+        let organizing = self.organizing.as_ref() == Some(key);
+        let mut body = rule_list_header(defaults, organizing, ready, pal);
         let mut previous = None;
-        for (id, title, rule) in rows {
-            let source = rule.map(|r| &r.app);
-            if previous != source {
+        // Device preferences only override pulse counts. The ordered shared
+        // rules are used for editing, even when the current channel is inactive.
+        for (index, (rule, effective)) in defaults.rules.iter().zip(&rules.rules).enumerate() {
+            if !organizing && !defaults.selected(rule) {
+                continue;
+            }
+            let id = rule.id.as_str();
+            let source = Some(&rule.app);
+            if previous.is_some() && previous != source {
                 body = body.child(div().w_full().h(px(1.)).flex_shrink_0().bg(pal.border));
             }
             previous = source;
-            let current = rules.feedback(id);
-            let default = defaults.feedback(id);
-            let name = row_label(key, id, title, defaults.rule(id), (current, default), pal);
+            if organizing {
+                body = body.child(rules::rule_item(
+                    rule,
+                    index,
+                    defaults.rules.len(),
+                    &defaults.sources,
+                    cx,
+                ));
+                continue;
+            }
+            let title = rule_label(rule, &rules.sources);
+            let current = effective.feedback;
+            let default = rule.feedback;
+            let name = row_label(key, title, rule, (current, default), pal);
             let choices = mode_choices(key, id, current, cx);
             let test = test_button(
                 key,
@@ -127,7 +117,7 @@ impl HapticsPanel {
             );
             body = body.child(pattern_row(name, choices, test));
         }
-        if rules.rules.is_empty() {
+        if previous.is_none() {
             body = body.child(
                 div()
                     .text_caption()
@@ -144,8 +134,62 @@ impl HapticsPanel {
                     .child(tr!("alerts.test_failed")),
             );
         }
-        Some(notification_card(body).into_any_element())
+        Some(
+            v_flex()
+                .w_full()
+                .gap_4()
+                .flex_shrink_0()
+                .child(notification_card(body, key, organizing, cx))
+                .child(rules::sources_card(
+                    defaults,
+                    self.groups_visible,
+                    cx.listener(|view, _, _, cx| {
+                        view.groups_visible = !view.groups_visible;
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+                .into_any_element(),
+        )
     }
+}
+
+fn rule_list_header(
+    rules: &NotificationHaptics,
+    organizing: bool,
+    ready: bool,
+    pal: theme::Palette,
+) -> gpui::Div {
+    let hint = if organizing {
+        tr!("alerts.order")
+    } else if !ready {
+        tr!("alerts.preview_hint")
+    } else if !rules.windows {
+        tr!("alerts.system_off")
+    } else {
+        tr!("alerts.shared")
+    };
+    v_flex()
+        .debug_selector(|| "notification-patterns".into())
+        .w_full()
+        .gap_3()
+        .child(
+            h_flex()
+                .gap_2()
+                .w_full()
+                .flex_wrap()
+                .justify_end()
+                .child(
+                    div()
+                        .flex_grow(1.)
+                        .flex_basis(rems(12.))
+                        .min_w_0()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(hint),
+                )
+                .child(rules::gap_button(rules.double_gap_ms)),
+        )
 }
 
 fn mode_choices(key: &DeviceKey, id: &str, current: Feedback, cx: &App) -> ButtonGroup {
@@ -165,14 +209,26 @@ fn mode_choices(key: &DeviceKey, id: &str, current: Feedback, cx: &App) -> Butto
         }))
 }
 
-fn notification_card(body: gpui::Div) -> PanelCard {
-    let settings = control_button("haptics-settings")
-        .debug_selector(|| "haptics-settings".into())
+fn notification_card(
+    body: gpui::Div,
+    key: &DeviceKey,
+    organizing: bool,
+    cx: &Context<HapticsPanel>,
+) -> PanelCard {
+    let key = key.clone();
+    let settings = control_button("manage-notifications")
+        .debug_selector(|| "manage-notifications".into())
         .ghost()
-        .icon(IconName::Settings)
         .min_w(TEST_WIDTH)
-        .label(tr!("alerts.manage"))
-        .on_click(|_, _, cx| open_at(SettingsPage::Notifications, cx));
+        .label(if organizing {
+            tr!("alerts.done")
+        } else {
+            tr!("alerts.manage")
+        })
+        .on_click(cx.listener(move |view, _, _, cx| {
+            view.organizing = (!organizing).then(|| key.clone());
+            cx.notify();
+        }));
     PanelCard::new(
         tr!("alerts.device_title"),
         gpui_kit::component::Icon::empty().path("action-icons/bell.svg"),
@@ -190,24 +246,26 @@ fn notification_card(body: gpui::Div) -> PanelCard {
 
 fn row_label(
     key: &DeviceKey,
-    id: &str,
     title: SharedString,
-    rule: Option<&NotificationRule>,
+    rule: &NotificationRule,
     (current, default): (Feedback, Feedback),
     pal: theme::Palette,
 ) -> gpui::AnyElement {
-    let mut name = h_flex().w_full().gap_1().child(
-        div()
-            .min_w_0()
-            .truncate()
-            .text_body()
-            .text_color(pal.text_primary)
-            .child(title),
-    );
-    if let Some(rule) = rule {
-        let original = rule.clone();
-        let selector = format!("notify-edit-{id}");
-        name = name.child(
+    let id = rule.id.as_str();
+    let original = rule.clone();
+    let selector = format!("notify-edit-{id}");
+    let name = h_flex()
+        .w_full()
+        .gap_1()
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_body()
+                .text_color(pal.text_primary)
+                .child(title),
+        )
+        .child(
             control_button(selector.clone())
                 .debug_selector(move || selector)
                 .ghost()
@@ -216,7 +274,6 @@ fn row_label(
                 .tooltip(tr!("alerts.edit_title"))
                 .on_click(move |_, window, cx| open_editor(Some(&original), window, cx)),
         );
-    }
     v_flex()
         .flex_basis(rems(11.))
         .flex_grow(1.)

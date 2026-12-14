@@ -1,6 +1,6 @@
 //! PermissionRequest runs before Codex routes an approval. The hook's
 //! permission_mode describes sandbox policy, not who reviews the request.
-//! Only a matching, locally recorded user-review turn warrants two pulses.
+//! Only expose the reviewer of the matching, locally recorded turn.
 
 use std::fs::File;
 use std::io::{self, Read as _, Seek as _, SeekFrom};
@@ -31,7 +31,7 @@ fn local_path(raw: &str) -> &Path {
     Path::new(raw.strip_prefix(r"\\?\").unwrap_or(raw))
 }
 
-pub(super) fn matches_turn(event: &Event, home: &Path) -> Option<bool> {
+pub(super) fn reviewer(event: &Event, home: &Path) -> Option<String> {
     let session = event.session_id.as_deref()?;
     let turn = event.turn_id.as_deref()?;
     let path = local_path(event.transcript_path.as_deref()?);
@@ -68,7 +68,7 @@ pub(super) fn matches_turn(event: &Event, home: &Path) -> Option<bool> {
         return None;
     }
     let mut input = File::open(file).ok()?;
-    read_turn(&mut input, turn).ok()
+    read_turn(&mut input, turn).ok().flatten()
 }
 
 #[derive(Deserialize)]
@@ -85,7 +85,7 @@ struct Turn<'a> {
     approvals_reviewer: Option<&'a str>,
 }
 
-fn read_turn(input: &mut File, turn: &str) -> io::Result<bool> {
+fn read_turn(input: &mut File, turn: &str) -> io::Result<Option<String>> {
     let mut end = input.metadata()?.len();
     let mut buf = vec![0_u8; BLOCK * 2];
     // Keep the partial first record for the next block. Bound the carry
@@ -120,17 +120,20 @@ fn read_turn(input: &mut File, turn: &str) -> io::Result<bool> {
             // A concurrent append can leave the latest context incomplete.
             // Never fall back to an older decision for the same turn.
             let Ok(record) = serde_json::from_slice::<Record<'_>>(line) else {
-                return Ok(false);
+                return Ok(None);
             };
             if record.kind == "turn_context" {
-                return Ok(record.payload.turn_id == Some(turn)
-                    && record.payload.approvals_reviewer == Some("user"));
+                return Ok(record
+                    .payload
+                    .approvals_reviewer
+                    .filter(|_| record.payload.turn_id == Some(turn))
+                    .map(str::to_owned));
             }
         }
         carry = start.min(BLOCK);
         buf.copy_within(BLOCK - size..BLOCK - size + carry, BLOCK);
     }
-    Ok(false)
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -199,7 +202,7 @@ mod tests {
             r#"{{"type":"turn_context","payload":{{"turn_id":"now","#
         )
         .unwrap();
-        assert!(!read_turn(&mut file, "now").unwrap());
+        assert_eq!(read_turn(&mut file, "now").unwrap(), None);
     }
 
     #[test]
@@ -207,7 +210,7 @@ mod tests {
         let mut file = tempfile::tempfile().unwrap();
         writeln!(file, "{}", context("now", "user")).unwrap();
         file.set_len(((BLOCKS + 1) * BLOCK) as u64).unwrap();
-        assert!(!read_turn(&mut file, "now").unwrap());
+        assert_eq!(read_turn(&mut file, "now").unwrap(), None);
     }
 
     #[test]
@@ -216,12 +219,18 @@ mod tests {
         writeln!(file, "{}", context("now", "user")).unwrap();
         writeln!(file, "{}", context("now", "auto_review")).unwrap();
         file.write_all(&vec![b' '; BLOCK - 25]).unwrap();
-        assert!(!read_turn(&mut file, "now").unwrap());
+        assert_eq!(
+            read_turn(&mut file, "now").unwrap().as_deref(),
+            Some("auto_review")
+        );
         file.seek(SeekFrom::End(0)).unwrap();
         writeln!(file, "\n{}", context("next", "user")).unwrap();
         writeln!(file, r#"{{"type":"event_msg","payload":{{"type":"turn_context","turn_id":"next","approvals_reviewer":"auto_review"}}}}"#).unwrap();
         file.write_all(&vec![b'x'; 2 * BLOCK - 150]).unwrap();
-        assert!(read_turn(&mut file, "next").unwrap());
-        assert!(!read_turn(&mut file, "now").unwrap());
+        assert_eq!(
+            read_turn(&mut file, "next").unwrap().as_deref(),
+            Some("user")
+        );
+        assert_eq!(read_turn(&mut file, "now").unwrap(), None);
     }
 }

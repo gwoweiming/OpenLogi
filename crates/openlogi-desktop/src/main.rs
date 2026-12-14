@@ -37,11 +37,12 @@ mod state;
 mod ui;
 mod windows;
 
-// Loads the Crowdin-managed `crates/openlogi-ui/locales/*.toml` files at compile
-// time and generates the `t!`/`tr!` lookup backend for this crate. `fallback =
-// "en"` matches the codes gpui-component ships, so the framework's own widgets
-// localize alongside ours.
-rust_i18n::i18n!("../openlogi-ui/locales", fallback = "en");
+// Each host owns its lookup macros. The shared catalogs are built once by openlogi-ui.
+rust_i18n::i18n!(
+    "locales",
+    fallback = "en",
+    backend = openlogi_ui::translations()
+);
 
 use anyhow::Result;
 use openlogi_core::brand::DeeplinkCommand;

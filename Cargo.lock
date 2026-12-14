@@ -6024,6 +6024,7 @@ dependencies = [
  "openlogi-inject",
  "openlogi-ipc",
  "openlogi-permissions",
+ "openlogi-ui",
  "rust-i18n",
  "serde_json",
  "succession",
@@ -6162,8 +6163,10 @@ dependencies = [
  "openlogi-device-registry",
  "percent-encoding",
  "plist",
+ "regex",
  "rust-i18n",
  "serde",
+ "serde_json",
  "sha2 0.10.9",
  "strum 0.27.2",
  "sys-locale",
@@ -6446,6 +6449,7 @@ version = "0.9.0"
 dependencies = [
  "gpui-pre",
  "openlogi-core",
+ "rust-i18n-support",
 ]
 
 [[package]]

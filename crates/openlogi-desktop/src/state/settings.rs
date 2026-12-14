@@ -22,7 +22,7 @@ impl AppState {
         change(&mut rules);
         if rules != self.config.app_settings.notification_haptics {
             self.config
-                .edit(|config| config.app_settings.notification_haptics = rules);
+                .edit(|config| config.set_notification_haptics(rules));
             self.persist_and_reload("notification haptics");
         }
         StateEvent::SettingsChanged.into()

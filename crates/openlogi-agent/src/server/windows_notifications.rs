@@ -151,7 +151,7 @@ fn classify(
         .to_string_lossy();
     let source = policy::source(&id, &name, rules)?;
     let mut text = String::new();
-    if source.needs_text(rules) {
+    if source.needs_text() {
         let binding = item
             .Notification()
             .ok()?
@@ -164,7 +164,7 @@ fn classify(
             text.push('\n');
         }
     }
-    let pattern = source.pattern(rules, &text)?;
+    let pattern = source.pattern(&text)?;
     Some((
         if id.is_empty() { name } else { id }.to_ascii_lowercase(),
         pattern,
@@ -234,14 +234,17 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "post a fresh browser notification within 20 seconds of starting this test"]
-    async fn browser_toast_smoke() {
-        use openlogi_core::config::notification_haptics::Feedback;
+    #[ignore = "post a fresh Windows notification from the selected test app within 20 seconds"]
+    async fn application_toast_smoke() {
+        use openlogi_core::config::notification_haptics::{BROWSERS, Feedback, NotificationRule};
         let mut listener = Subscription::start().expect("Windows notification permission");
         let mut gate = Cooldown::default();
+        let app = std::env::var("OPENLOGI_TEST_TOAST_APP").unwrap_or_else(|_| BROWSERS.to_owned());
+        let mut rule = NotificationRule::new("test", &app, Feedback::Single);
+        rule.include = std::env::var("OPENLOGI_TEST_TOAST_TERM").unwrap_or_default();
         let rules = NotificationHaptics {
             windows: true,
-            browser: Feedback::Single,
+            rules: vec![rule],
             ..Default::default()
         };
         assert!(
@@ -261,7 +264,7 @@ mod tests {
             }
         })
         .await
-        .expect("no new browser toast");
+        .expect("no matching Windows toast");
     }
 
     #[tokio::test]

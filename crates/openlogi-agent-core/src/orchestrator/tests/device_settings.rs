@@ -1845,10 +1845,18 @@ fn a_reload_counts_the_users_haptics_choice() {
 
 #[test]
 fn notification_feedback_tracks_the_online_route_instead_of_the_focused_device() {
-    use openlogi_core::config::notification_haptics::{Alert, Feedback};
+    use openlogi_core::config::notification_haptics::{Feedback, NotificationRule};
     let mut config = Config::default();
-    config.app_settings.notification_haptics.browser = Feedback::Single;
-    config.set_notification_feedback("second", Alert::Browser, Feedback::Double);
+    config
+        .app_settings
+        .notification_haptics
+        .rules
+        .push(NotificationRule::new(
+            "build",
+            "Build Monitor",
+            Feedback::Single,
+        ));
+    config.set_notification_feedback("second", "build", Feedback::Double);
     let mut orch = orchestrator(config);
     orch.devices = vec![
         haptic_device("first", 1, true),
@@ -1857,11 +1865,13 @@ fn notification_feedback_tracks_the_online_route_instead_of_the_focused_device()
     let first = orch.devices[0].route.clone().unwrap();
     let second = orch.devices[1].route.clone().unwrap();
     assert_eq!(
-        orch.notification_haptics(&first).unwrap().browser,
+        orch.notification_haptics(&first).unwrap().feedback("build"),
         Feedback::Single
     );
     assert_eq!(
-        orch.notification_haptics(&second).unwrap().browser,
+        orch.notification_haptics(&second)
+            .unwrap()
+            .feedback("build"),
         Feedback::Double
     );
     orch.devices[1].online = false;

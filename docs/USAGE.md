@@ -154,10 +154,12 @@ the ring and notification pulses. Run `openlogi diag haptics` without
 options to inspect the device. The diagnostic write flags affect hardware
 directly and do not save preferences.
 
-On Windows, use **Haptics → Notification pulses** to select and test
-each pattern. Open **Settings → Notifications & haptics** to opt into
-[notification rules](CONFIGURATION.md#notification-rules). This runs in
-the agent. The mouse controls and hardware support in this fork build on
+On Windows, enable the listener in **Settings → Notifications & haptics**.
+Under **Haptics → Notification pulses → Add rule**, choose an app, optional
+filters and a pulse count. Use **Manage rules** to edit, reorder or delete
+[notification rules](CONFIGURATION.md#notification-rules). The first enabled
+match wins. The existing agent handles notifications. The mouse
+controls and hardware support in this fork build on
 [OpenLogi #1992](https://github.com/AprilNEA/OpenLogi/pull/1992) and
 [#1998](https://github.com/AprilNEA/OpenLogi/pull/1998).
 

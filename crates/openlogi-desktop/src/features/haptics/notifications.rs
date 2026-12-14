@@ -4,6 +4,9 @@ use super::HapticsPanel;
 use crate::state::{AppState, DeviceKey};
 use crate::ui::components::{PanelCard, control_button};
 use crate::ui::theme::{self, SelectableStyle as _, Typography as _};
+use crate::windows::settings::notifications::{
+    MODES, add_button, mode_label, open_editor, rule_label,
+};
 use crate::windows::settings::{SettingsPage, open_at};
 use gpui::{
     App, Context, InteractiveElement as _, IntoElement, ParentElement, Rems, SharedString, Styled,
@@ -13,7 +16,9 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{
     Disableable as _, IconName, Selectable as _, button::ButtonGroup, h_flex, v_flex,
 };
-use openlogi_core::config::notification_haptics::{Alert, CodexSource, Feedback};
+use openlogi_core::config::notification_haptics::{
+    CODEX_COMPLETE, CODEX_INPUT, CodexSource, Feedback, NotificationRule,
+};
 use std::time::Duration;
 
 // Reserve the same action column throughout a preview, including while the
@@ -21,53 +26,24 @@ use std::time::Duration;
 const TEST_WIDTH: Rems = rems(5.75);
 const MODE_MIN_WIDTH: Rems = rems(3.25);
 
-const ALERTS: [Alert; 6] = [
-    Alert::CodexComplete,
-    Alert::CodexInput,
-    Alert::Browser,
-    Alert::WecomDirect,
-    Alert::WecomMention,
-    Alert::WecomAll,
-];
-const MODES: [Feedback; 3] = [Feedback::Off, Feedback::Single, Feedback::Double];
-
-fn label(alert: Alert) -> SharedString {
-    match alert {
-        Alert::CodexComplete => tr!("alerts.complete"),
-        Alert::CodexInput => tr!("alerts.input"),
-        Alert::Browser => tr!("alerts.browser"),
-        Alert::WecomDirect => tr!("alerts.wecom_direct"),
-        Alert::WecomMention => tr!("alerts.wecom_mention"),
-        Alert::WecomAll => tr!("alerts.wecom_all"),
-    }
-}
-
-fn mode_label(mode: Feedback) -> SharedString {
-    match mode {
-        Feedback::Off => tr!("alerts.off"),
-        Feedback::Single => tr!("alerts.single"),
-        Feedback::Double => tr!("alerts.double"),
-    }
-}
-
 pub(super) struct Preview {
     key: DeviceKey,
-    alert: Alert,
+    alert: String,
     sent: Option<bool>,
 }
 
-fn choose(key: &DeviceKey, alert: Alert, mode: Feedback, cx: &mut App) {
+fn choose(key: &DeviceKey, alert: &str, mode: Feedback, cx: &mut App) {
     AppState::apply(cx, |state| {
         state.commit_device_notification(key, alert, mode)
     });
 }
 
 impl HapticsPanel {
-    fn preview(&mut self, key: DeviceKey, alert: Alert, cx: &mut Context<Self>) {
+    fn preview(&mut self, key: DeviceKey, alert: String, cx: &mut Context<Self>) {
         if self.preview.as_ref().is_some_and(|p| p.sent.is_none()) {
             return;
         }
-        let Some(rx) = AppState::try_read(cx).and_then(|s| s.preview_notification(&key, alert))
+        let Some(rx) = AppState::try_read(cx).and_then(|s| s.preview_notification(&key, &alert))
         else {
             return;
         };
@@ -121,23 +97,43 @@ impl HapticsPanel {
             .when_some(hint, |panel, text| {
                 panel.child(div().text_caption().text_color(pal.text_muted).child(text))
             });
-        for alert in ALERTS {
-            // Keep the two Codex events and the three WeCom rules together.
-            if matches!(alert, Alert::Browser | Alert::WecomDirect) {
+        let mut rows = vec![
+            (CODEX_COMPLETE, tr!("alerts.complete"), None),
+            (CODEX_INPUT, tr!("alerts.input"), None),
+        ];
+        rows.extend(
+            rules
+                .rules
+                .iter()
+                .map(|r| (r.id.as_str(), rule_label(r), Some(r))),
+        );
+        let mut previous = None;
+        for (id, title, rule) in rows {
+            let source = rule.map(|r| &r.app);
+            if previous != source {
                 body = body.child(div().w_full().h(px(1.)).flex_shrink_0().bg(pal.border));
             }
-            let current = rules.feedback(alert);
-            let default = defaults.feedback(alert);
-            let name = row_label(key, alert, current, default, pal);
-            let choices = mode_choices(key, alert, current, cx);
+            previous = source;
+            let current = rules.feedback(id);
+            let default = defaults.feedback(id);
+            let name = row_label(key, id, title, defaults.rule(id), (current, default), pal);
+            let choices = mode_choices(key, id, current, cx);
             let test = test_button(
                 key,
-                alert,
-                preview.filter(|p| p.alert == alert),
+                id,
+                preview.filter(|p| p.alert == id),
                 !ready || busy || current == Feedback::Off,
                 cx,
             );
             body = body.child(pattern_row(name, choices, test));
+        }
+        if rules.rules.is_empty() {
+            body = body.child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("alerts.empty")),
+            );
         }
         // A transient failure must not move any of the controls under the pointer.
         if preview.is_some_and(|p| p.sent == Some(false)) {
@@ -152,23 +148,26 @@ impl HapticsPanel {
     }
 }
 
-fn mode_choices(key: &DeviceKey, alert: Alert, current: Feedback, cx: &App) -> ButtonGroup {
-    ButtonGroup::new(format!("notify-choice-{alert:?}"))
+fn mode_choices(key: &DeviceKey, id: &str, current: Feedback, cx: &App) -> ButtonGroup {
+    ButtonGroup::new(format!("notify-choice-{id}"))
         .outline()
         .children(MODES.into_iter().map(|mode| {
             let key = key.clone();
-            control_button(format!("notify-{alert:?}-{mode:?}"))
-                .debug_selector(move || format!("notify-{alert:?}-{mode:?}"))
+            let selector = format!("notify-{id}-{mode:?}");
+            let id = id.to_owned();
+            control_button(selector.clone())
+                .debug_selector(move || selector)
                 .min_w(MODE_MIN_WIDTH)
                 .label(mode_label(mode))
                 .selected(current == mode)
                 .selected_segment(current == mode, cx)
-                .on_click(move |_, _, cx| choose(&key, alert, mode, cx))
+                .on_click(move |_, _, cx| choose(&key, &id, mode, cx))
         }))
 }
 
 fn notification_card(body: gpui::Div) -> PanelCard {
     let settings = control_button("haptics-settings")
+        .debug_selector(|| "haptics-settings".into())
         .ghost()
         .icon(IconName::Settings)
         .min_w(TEST_WIDTH)
@@ -179,36 +178,61 @@ fn notification_card(body: gpui::Div) -> PanelCard {
         gpui_kit::component::Icon::empty().path("action-icons/bell.svg"),
         body,
     )
-    .title_suffix(h_flex().flex_1().justify_end().child(settings))
+    .title_suffix(
+        h_flex()
+            .flex_1()
+            .gap_2()
+            .justify_end()
+            .child(add_button())
+            .child(settings),
+    )
 }
 
 fn row_label(
     key: &DeviceKey,
-    alert: Alert,
-    current: Feedback,
-    default: Feedback,
+    id: &str,
+    title: SharedString,
+    rule: Option<&NotificationRule>,
+    (current, default): (Feedback, Feedback),
     pal: theme::Palette,
 ) -> gpui::AnyElement {
-    h_flex()
+    let mut name = h_flex().w_full().gap_1().child(
+        div()
+            .min_w_0()
+            .truncate()
+            .text_body()
+            .text_color(pal.text_primary)
+            .child(title),
+    );
+    if let Some(rule) = rule {
+        let original = rule.clone();
+        let selector = format!("notify-edit-{id}");
+        name = name.child(
+            control_button(selector.clone())
+                .debug_selector(move || selector)
+                .ghost()
+                .icon(IconName::Ellipsis)
+                .accessibility_label(tr!("alerts.edit_title"))
+                .tooltip(tr!("alerts.edit_title"))
+                .on_click(move |_, window, cx| open_editor(Some(&original), window, cx)),
+        );
+    }
+    v_flex()
         .flex_basis(rems(11.))
         .flex_grow(1.)
         .min_w_0()
-        .flex_wrap()
-        .gap_2()
-        .child(
-            div()
-                .text_body()
-                .text_color(pal.text_primary)
-                .child(label(alert)),
-        )
+        .items_start()
+        .child(name)
         .when(current != default, |title| {
             let key = key.clone();
+            let selector = format!("notify-reset-{id}");
+            let id = id.to_owned();
             title.child(
-                control_button(format!("notify-reset-{alert:?}"))
-                    .debug_selector(move || format!("notify-reset-{alert:?}"))
+                control_button(selector.clone())
+                    .debug_selector(move || selector)
                     .ghost()
                     .label(tr!("alerts.reset_mode", mode = mode_label(default)))
-                    .on_click(move |_, _, cx| choose(&key, alert, default, cx)),
+                    .on_click(move |_, _, cx| choose(&key, &id, default, cx)),
             )
         })
         .into_any_element()
@@ -216,14 +240,16 @@ fn row_label(
 
 fn test_button(
     key: &DeviceKey,
-    alert: Alert,
+    id: &str,
     preview: Option<&Preview>,
     disabled: bool,
     cx: &Context<HapticsPanel>,
 ) -> gpui::AnyElement {
     let key = key.clone();
-    control_button(format!("notify-preview-{alert:?}"))
-        .debug_selector(move || format!("notify-preview-{alert:?}"))
+    let selector = format!("notify-preview-{id}");
+    let id = id.to_owned();
+    control_button(selector.clone())
+        .debug_selector(move || selector)
         .outline()
         .w(TEST_WIDTH)
         .map(|button| match preview.map(|p| p.sent) {
@@ -232,7 +258,7 @@ fn test_button(
             _ => button.label(tr!("alerts.test")),
         })
         .disabled(disabled)
-        .on_click(cx.listener(move |view, _, _, cx| view.preview(key.clone(), alert, cx)))
+        .on_click(cx.listener(move |view, _, _, cx| view.preview(key.clone(), id.clone(), cx)))
         .into_any_element()
 }
 

@@ -6217,6 +6217,7 @@ dependencies = [
  "tracing",
  "url",
  "walkdir",
+ "windows 0.62.2",
  "winreg",
 ]
 

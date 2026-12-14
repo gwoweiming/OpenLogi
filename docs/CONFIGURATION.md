@@ -381,52 +381,71 @@ Common device fields are:
 
 ### Notification rules
 
-`[app_settings.notification_haptics]` is optional. Windows listening is
-off by default. Manage Windows access, the Codex source and additional
-app filters in **Settings → Notifications & haptics**. For a supported mouse,
-open **Haptics → Notification pulses**. Choose Off, One pulse or
-Two pulses for each row. A test sends only the selected pattern to the mouse,
-without writing hardware settings or simulating a notification. Tests require
-an online mouse with the engine enabled and nonzero intensity.
+On Windows, open **Settings → Notifications & haptics** and enable Windows
+notifications. In that window or under **Haptics → Notification pulses**,
+choose **Add rule**. Select a registered notification source by name or ID.
+If the app is missing, use **Enter manually** and enter the exact Windows
+display name or AppUserModelID. In-app banners that never reach Windows
+cannot trigger a pulse.
 
-The mouse inherits the app defaults below. Only changes are saved in its
-`notification_feedback` table, under the physical device key. Reset a row
-to follow the app default again. Completion and input requests use separate
-Codex rows, shared by the two mutually exclusive Codex sources. These rows
-default to one and two pulses respectively. The preview never bypasses a
-muted engine. The agent declines ambiguity when multiple haptic mice are
-online.
+Choose a notification type and optionally a rule name, include terms and
+exclusions. The default pulse count applies across mice. On the mouse page,
+choose Off, One pulse or Two pulses to override it for that mouse and use
+**Test** to preview the result. A preview requires an online mouse with the
+engine on and a nonzero intensity. It neither writes the hardware settings
+nor simulates a Windows notification.
 
-Here is a sample configuration.
+In **Manage rules**, place more specific rules first. The first enabled
+match wins. A new filtered rule starts at the top and an unfiltered one
+starts at the bottom unless a group-wide fallback already covers that app.
+An exclusion skips only that rule. To silence a term everywhere, exclude it
+from any fallback rule too. The editor checks for duplicate filters. It does
+not enable the listener automatically.
+
+For example, these two rules for the same app play a double pulse for failed
+builds and a single pulse for other builds. Both ignore test runs.
 
 ```toml
 [app_settings.notification_haptics]
 windows = true
 codex = "hooks"
-browser = "single"
-browser_keywords = ""
-wecom_direct = "double"
-wecom_mention = "double"
-wecom_all = "double"
-wechat = "off"
-outlook = "off"
-app = ""
-custom = "off"
-keywords = ""
+
+[[app_settings.notification_haptics.rules]]
+id = "failed"
+app = "Build Monitor"
+label = "Build failure"
+condition = "any"
+include = "failed,timeout"
+exclude = "test run"
+feedback = "double"
+
+[[app_settings.notification_haptics.rules]]
+id = "other"
+app = "Build Monitor"
+exclude = "test run"
+feedback = "single"
 ```
 
-- Choose `off`, `single` or `double` for each application rule. The optional
-  extra rule matches an exact Windows app display name or AppUserModelID
-  in `app`. Built-in sources take precedence. Comma-separated `keywords`
-  match any term in the extra application's text. `browser_keywords`
-  works the same way for supported browsers. Empty filters allow all.
-- WeCom and WeChat need an explicit direct-message badge or personal
-  mention, such as `[私聊]` or `[有人@我]`. WeCom also has an independent
-  `wecom_all` rule for explicit group mentions such as `@所有人`,
-  `@全体成员` and `@everyone`. It defaults to `off` when missing.
-  Names alone and generic group
-  notices stay quiet. Outlook matches meeting reminders. In-app banners
-  that never reach Windows are invisible to the listener.
+- `rules` is an ordered array. Use a unique, non-empty `id`. Renaming or
+  reordering a rule retains overrides by ID in the physical mouse's
+  `notification_feedback` table. Reset a row to follow its default. Deleting
+  a rule removes its overrides. The two reserved keys `codex_complete` and
+  `codex_input` default to one and two pulses respectively.
+- `app` matches an exact case-insensitive Windows name or ID. The optional
+  source groups `@browsers`, `@wecom`, `@wechat` and `@outlook` also recognize
+  aliases. Users can create rules for individual apps within these groups.
+- `condition` defaults to `any`. Other filters are `direct`, `mention`,
+  `everyone`, `direct_or_mention` and `meeting`. These require recognizable
+  text. For example, a sender name alone does not prove a direct message.
+  The chat filters recognize explicit markers like `[私聊]`, `[有人@我]` and
+  `@所有人`. A group-wide mention takes priority over a personal mention.
+- `include` and `exclude` search the title and body for case-insensitive
+  substrings. Separate alternatives with commas or semicolons. An empty
+  include list is unrestricted. Any excluded term vetoes that rule.
+- `feedback` is `off`, `single` or `double`. Disabled rules are skipped.
+  Windows listening defaults to off. Older flat preferences are converted
+  in memory and written in the new format on the next configuration save.
+  An empty rule list stays empty.
 - `codex` selects exactly one source. The default `hooks` uses configured
   [Codex hooks](USAGE.md#haptic-notifications) even with Windows listening
   disabled. `windows` matches recognizable completion and input prompts

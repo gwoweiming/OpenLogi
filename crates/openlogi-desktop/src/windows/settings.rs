@@ -59,7 +59,7 @@ mod diagnostics;
 mod general;
 mod language;
 #[cfg(target_os = "windows")]
-mod notifications;
+pub(crate) mod notifications;
 // Windows needs no privacy grants — the WH_MOUSE_LL hook and raw HID access
 // work without one — so there the page would render empty; register it only
 // where it has content. `SettingsPage::index` tracks the shift.
@@ -135,6 +135,8 @@ pub struct SettingsView {
     /// widget's keyed state, so it only steers a fresh open (an already-open
     /// window is just focused).
     initial_page: SettingsPage,
+    #[cfg(target_os = "windows")]
+    navigation: usize,
     language_select: Entity<SelectState<Vec<language::LanguageOption>>>,
     asset_source_select: Entity<SelectState<Vec<assets::AssetSourceOption>>>,
     thumbwheel_sensitivity: CommitSlider<ThumbwheelSensitivity>,
@@ -257,6 +259,8 @@ impl SettingsView {
             theme_filter: ThemeFilter::All,
             theme_search,
             initial_page,
+            #[cfg(target_os = "windows")]
+            navigation: 0,
             language_select,
             asset_source_select,
             thumbwheel_sensitivity,
@@ -431,16 +435,37 @@ pub fn open(cx: &mut App) {
     open_at(SettingsPage::General, cx);
 }
 
-/// Open the Settings window on a specific page, or focus it if it's already
-/// open. The page only steers a *fresh* open — an already-open window is just
-/// focused on whatever page it last showed (the Settings widget owns selection).
 /// The window's native title — one definition for open and the live-language
 /// retitle ([`windows::retitle_open`]), so the two cannot drift.
 pub(crate) fn window_title() -> SharedString {
     tr!("app.settings")
 }
 
+/// Open or focus Settings. Only the rules shortcut redirects an existing window.
 pub fn open_at(page: SettingsPage, cx: &mut App) {
+    // The Manage rules shortcut must also work when Settings is already
+    // showing a different page. The widget reads its starting index only on
+    // creation. Recreate its page selection, keeping the native window.
+    #[cfg(target_os = "windows")]
+    if matches!(page, SettingsPage::Notifications)
+        && let Some(handle) = cx.default_global::<windows::WindowRegistry>().settings
+        && cx.windows().contains(&handle.into())
+    {
+        cx.defer(move |cx| {
+            let _ = cx.update_window(handle.into(), |root, window, cx| {
+                if !gpui_kit::component::WindowExt::has_active_dialog(window, cx)
+                    && let Ok(root) = root.downcast::<gpui_kit::component::Root>()
+                    && let Ok(view) = root.read(cx).view().clone().downcast::<SettingsView>()
+                {
+                    view.update(cx, |view, cx| {
+                        view.initial_page = page;
+                        view.navigation = view.navigation.wrapping_add(1);
+                        cx.notify();
+                    });
+                }
+            });
+        });
+    }
     windows::open_or_focus(
         |reg| &mut reg.settings,
         window_title(),
@@ -487,7 +512,11 @@ impl Render for SettingsView {
         // Filled group boxes use the theme's content-surface token, keeping
         // settings groups distinct from the page without borrowing a control
         // colour for a large card.
-        let settings = Settings::new("settings")
+        #[cfg(target_os = "windows")]
+        let settings = Settings::new(("settings", self.navigation));
+        #[cfg(not(target_os = "windows"))]
+        let settings = Settings::new("settings");
+        let settings = settings
             .with_group_variant(GroupBoxVariant::Fill)
             .sidebar_width(px(210.))
             .default_selected_index(SelectIndex {
@@ -508,7 +537,7 @@ impl Render for SettingsView {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         let settings = settings.page(permissions::permissions_page(view.clone(), has_camera));
         #[cfg(target_os = "windows")]
-        let settings = settings.page(notifications::page());
+        let settings = settings.page(notifications::page(cx));
         let settings = settings
             .page(appearance::appearance_page(
                 view.clone(),
@@ -683,11 +712,11 @@ mod tests {
             fn render(
                 &mut self,
                 _: &mut gpui::Window,
-                _cx: &mut gpui::Context<Self>,
+                cx: &mut gpui::Context<Self>,
             ) -> impl gpui::IntoElement {
                 Settings::new("settings-notifications-test")
                     .with_group_variant(GroupBoxVariant::Fill)
-                    .page(notifications::page())
+                    .page(notifications::page(cx))
             }
         }
 

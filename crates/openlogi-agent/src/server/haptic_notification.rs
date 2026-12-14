@@ -3,7 +3,9 @@
 
 use std::time::{Duration, Instant};
 
-use openlogi_core::config::notification_haptics::{Alert, Feedback, NotificationHaptics};
+use openlogi_core::config::notification_haptics::{
+    CODEX_COMPLETE, CODEX_INPUT, Feedback, NotificationHaptics,
+};
 use openlogi_hid::{DeviceRoute, HapticWaveform, HidppOperation};
 use openlogi_ipc::{
     AgentSnapshot, HapticNotificationError as Error, HapticPattern, InventoryHealth,
@@ -68,8 +70,8 @@ pub(super) fn codex_pattern(
     event: HapticPattern,
 ) -> Option<HapticPattern> {
     let alert = match event {
-        HapticPattern::Single => Alert::CodexComplete,
-        HapticPattern::Double => Alert::CodexInput,
+        HapticPattern::Single => CODEX_COMPLETE,
+        HapticPattern::Double => CODEX_INPUT,
         HapticPattern::Tick => return None,
     };
     pattern(rules.feedback(alert))

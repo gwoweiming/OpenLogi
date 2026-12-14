@@ -197,7 +197,7 @@ impl AppState {
 #[cfg(target_os = "windows")]
 mod notifications {
     use super::{AppState, DeviceKey, HapticsLoad, StateEvent, StateEvents};
-    use openlogi_core::config::notification_haptics::{Alert, Feedback, NotificationHaptics};
+    use openlogi_core::config::notification_haptics::{Feedback, NotificationHaptics};
     use openlogi_ipc::HapticPattern;
     use tokio::sync::oneshot;
 
@@ -224,7 +224,7 @@ mod notifications {
         pub(crate) fn commit_device_notification(
             &mut self,
             key: &DeviceKey,
-            alert: Alert,
+            alert: &str,
             value: Feedback,
         ) -> StateEvents {
             if self
@@ -243,7 +243,7 @@ mod notifications {
         pub(crate) fn preview_notification(
             &self,
             key: &DeviceKey,
-            alert: Alert,
+            alert: &str,
         ) -> Option<oneshot::Receiver<bool>> {
             let HapticsLoad::Ready(reading) = self.current_haptics_load() else {
                 return None;

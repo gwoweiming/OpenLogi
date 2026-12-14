@@ -387,10 +387,22 @@ fn install_notification_mouse(
     openlogi_core::hid::DeviceRoute,
     tokio::sync::mpsc::UnboundedReceiver<Command>,
 ) {
-    use openlogi_core::config::notification_haptics::Feedback;
+    use openlogi_core::config::notification_haptics::{
+        BROWSERS, Condition, Feedback, NotificationRule, WECOM,
+    };
     let mut config = Config::ephemeral();
     config.app_settings.notification_haptics.windows = true;
-    config.app_settings.notification_haptics.browser = Feedback::Single;
+    let rules = &mut config.app_settings.notification_haptics.rules;
+    rules.push(NotificationRule::new("browser", BROWSERS, Feedback::Single));
+    for (id, condition) in [
+        ("wecom_direct", Condition::Direct),
+        ("wecom_mention", Condition::Mention),
+        ("wecom_all", Condition::Everyone),
+    ] {
+        let mut rule = NotificationRule::new(id, WECOM, Feedback::Double);
+        rule.condition = condition;
+        rules.push(rule);
+    }
     let (state, receiver) = mouse_state(true, config);
     let record = state.current_record().unwrap();
     let key = record.device_key();
@@ -420,12 +432,12 @@ fn notification_actions(
 #[cfg(target_os = "windows")]
 fn notification_columns(visual: &mut gpui::VisualTestContext) -> [gpui::Pixels; 3] {
     let rows = [
-        ("notify-CodexComplete-Off", "notify-preview-CodexComplete"),
-        ("notify-CodexInput-Off", "notify-preview-CodexInput"),
-        ("notify-Browser-Off", "notify-preview-Browser"),
-        ("notify-WecomDirect-Off", "notify-preview-WecomDirect"),
-        ("notify-WecomMention-Off", "notify-preview-WecomMention"),
-        ("notify-WecomAll-Off", "notify-preview-WecomAll"),
+        ("notify-codex_complete-Off", "notify-preview-codex_complete"),
+        ("notify-codex_input-Off", "notify-preview-codex_input"),
+        ("notify-browser-Off", "notify-preview-browser"),
+        ("notify-wecom_direct-Off", "notify-preview-wecom_direct"),
+        ("notify-wecom_mention-Off", "notify-preview-wecom_mention"),
+        ("notify-wecom_all-Off", "notify-preview-wecom_all"),
     ];
     let columns = rows.map(|(mode, preview)| {
         let choice = visual
@@ -489,8 +501,8 @@ fn open_notification_panel(
 #[gpui::test]
 fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestAppContext) {
     use crate::services::i18n::LOCALE_LOCK;
-    use gpui::{Modifiers, VisualTestContext, px, size};
-    use openlogi_core::config::notification_haptics::{Alert, Feedback};
+    use gpui::{VisualTestContext, px, size};
+    use openlogi_core::config::notification_haptics::Feedback;
     use openlogi_ipc::HapticPattern;
 
     let _guard = LOCALE_LOCK.lock().unwrap();
@@ -501,26 +513,19 @@ fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestA
     });
     let (key, route, mut receiver) = install_notification_mouse(cx);
     let mut visual = open_notification_panel(cx, &mut receiver);
-    let click = |visual: &mut VisualTestContext, id: &'static str| {
-        let bounds = visual
-            .debug_bounds(id)
-            .unwrap_or_else(|| panic!("missing {id}"));
-        visual.simulate_click(bounds.center(), Modifiers::none());
-        visual.run_until_parked();
-        visual.update(|window, cx| window.draw(cx).clear(cx));
-    };
+    let click = click_notification;
     let mode = |visual: &mut VisualTestContext| {
         visual.update(|_, cx| {
             AppState::try_read(cx)
                 .unwrap()
                 .device_notifications(&key)
                 .unwrap()
-                .feedback(Alert::Browser)
+                .feedback("browser")
         })
     };
     let columns = notification_columns(&mut visual);
     assert_eq!(mode(&mut visual), Feedback::Single);
-    click(&mut visual, "notify-Browser-Double");
+    click(&mut visual, "notify-browser-Double");
     assert_eq!(mode(&mut visual), Feedback::Double);
     assert_eq!(notification_columns(&mut visual), columns);
     assert!(
@@ -528,7 +533,7 @@ fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestA
             .iter()
             .any(|c| matches!(c, Command::ReloadConfig(_)))
     );
-    click(&mut visual, "notify-preview-Browser");
+    click(&mut visual, "notify-preview-browser");
     assert_eq!(notification_columns(&mut visual), columns, "in flight");
     let mut commands = notification_actions(&mut receiver);
     assert_eq!(commands.len(), 1);
@@ -547,12 +552,12 @@ fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestA
     visual.run_until_parked();
     visual.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(notification_columns(&mut visual), columns, "back to idle");
-    click(&mut visual, "notify-Browser-Off");
+    click(&mut visual, "notify-browser-Off");
     assert_eq!(mode(&mut visual), Feedback::Off);
     notification_actions(&mut receiver);
-    click(&mut visual, "notify-preview-Browser");
+    click(&mut visual, "notify-preview-browser");
     assert!(notification_actions(&mut receiver).is_empty());
-    click(&mut visual, "notify-reset-Browser");
+    click(&mut visual, "notify-reset-browser");
     assert_eq!(mode(&mut visual), Feedback::Single);
     assert_eq!(notification_columns(&mut visual), columns);
     visual.simulate_resize(size(px(410.), px(1100.)));
@@ -562,7 +567,7 @@ fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestA
     });
     let narrow = notification_columns(&mut visual);
     assert!(narrow[0] >= px(0.) && narrow[2] <= px(410.));
-    click(&mut visual, "notify-preview-Browser");
+    click(&mut visual, "notify-preview-browser");
     assert_eq!(notification_columns(&mut visual), narrow, "narrow preview");
     let actions = notification_actions(&mut receiver);
     let request = actions
@@ -586,7 +591,7 @@ fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestA
 #[cfg(target_os = "windows")]
 #[gpui::test]
 fn notification_preview_respects_silence(cx: &mut gpui::TestAppContext) {
-    use openlogi_core::config::notification_haptics::Alert;
+    use openlogi_core::config::notification_haptics::CODEX_COMPLETE;
     let (state, mut receiver) = mouse_state(true, Config::ephemeral());
     let key = state.current_record().unwrap().device_key();
     install(state, cx);
@@ -595,8 +600,118 @@ fn notification_preview_respects_silence(cx: &mut gpui::TestAppContext) {
     assert!(
         cx.read(|cx| AppState::try_read(cx)
             .unwrap()
-            .preview_notification(&key, Alert::CodexComplete))
+            .preview_notification(&key, CODEX_COMPLETE))
             .is_none()
     );
     assert!(notification_actions(&mut receiver).is_empty());
+}
+
+#[cfg(target_os = "windows")]
+fn click_notification(visual: &mut gpui::VisualTestContext, id: &'static str) {
+    let bounds = visual
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("missing {id}"));
+    visual.simulate_click(bounds.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+}
+
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn notification_editor_adds_edits_and_tests_an_arbitrary_application(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::services::i18n::LOCALE_LOCK;
+    use gpui::VisualTestContext;
+    use openlogi_core::config::notification_haptics::Feedback;
+    use openlogi_ipc::HapticPattern;
+    let _guard = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("zh-CN");
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+    });
+    let (key, route, mut receiver) = install_notification_mouse(cx);
+    let mut visual = open_notification_panel(cx, &mut receiver);
+    let rules = |visual: &mut VisualTestContext| {
+        visual.update(|_, cx| {
+            AppState::try_read(cx)
+                .unwrap()
+                .app_settings()
+                .notification_haptics
+                .rules
+                .clone()
+        })
+    };
+    let before = rules(&mut visual);
+    let columns = notification_columns(&mut visual);
+    notification_actions(&mut receiver);
+    click_notification(&mut visual, "add-notification-rule");
+    click_notification(&mut visual, "dialog-save");
+    assert!(visual.debug_bounds("rule-error").is_some());
+    click_notification(&mut visual, "rule-manual");
+    click_notification(&mut visual, "rule-app");
+    visual.simulate_input("Build Monitor");
+    click_notification(&mut visual, "rule-include");
+    visual.simulate_input("Failed，超时");
+    click_notification(&mut visual, "rule-exclude");
+    visual.simulate_input("test");
+    click_notification(&mut visual, "rule-mode-Double");
+    assert_eq!(rules(&mut visual), before);
+    assert!(notification_actions(&mut receiver).is_empty());
+    click_notification(&mut visual, "dialog-save");
+    assert!(visual.debug_bounds("notification-rule-editor").is_none());
+    let saved = rules(&mut visual);
+    assert_eq!(&saved[1..], before);
+    let rule = &saved[0];
+    assert_eq!(rule.app, "Build Monitor");
+    assert_eq!(rule.include, "Failed，超时");
+    assert_eq!(rule.exclude, "test");
+    assert_eq!(rule.feedback, Feedback::Double);
+    assert_eq!(rule.id, "rule_1");
+    assert_eq!(
+        visual.debug_bounds("notify-rule_1-Off").unwrap().left(),
+        columns[0]
+    );
+    assert_eq!(notification_columns(&mut visual), columns);
+    assert!(
+        notification_actions(&mut receiver)
+            .iter()
+            .any(|c| matches!(c, Command::ReloadConfig(_)))
+    );
+    click_notification(&mut visual, "notify-preview-rule_1");
+    let commands = notification_actions(&mut receiver);
+    let req = commands
+        .into_iter()
+        .find_map(|c| match c {
+            Command::PreviewNotification(req) => Some(req),
+            _ => None,
+        })
+        .expect("new rule preview");
+    assert_eq!(req.route, route);
+    assert_eq!(req.pattern, HapticPattern::Double);
+    req.reply.send(true).unwrap();
+    visual.run_until_parked();
+    click_notification(&mut visual, "notify-rule_1-Single");
+    click_notification(&mut visual, "notify-edit-rule_1");
+    click_notification(&mut visual, "rule-name");
+    visual.simulate_input("Build failure");
+    click_notification(&mut visual, "dialog-save");
+    let edited = rules(&mut visual);
+    assert_eq!(edited[0].id, rule.id);
+    assert_eq!(edited[0].label, "Build failure");
+    assert_eq!(edited[0].app, rule.app);
+    assert_eq!(edited[0].feedback, Feedback::Double);
+    let active = visual.update(|_, cx| {
+        AppState::try_read(cx)
+            .unwrap()
+            .device_notifications(&key)
+            .unwrap()
+    });
+    assert_eq!(active.feedback(&rule.id), Feedback::Single);
+    click_notification(&mut visual, "notify-edit-rule_1");
+    click_notification(&mut visual, "rule-mode-Off");
+    click_notification(&mut visual, "dialog-cancel");
+    assert_eq!(rules(&mut visual), edited);
+    rust_i18n::set_locale("en");
 }

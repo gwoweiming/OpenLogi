@@ -1,98 +1,54 @@
-//! Map Windows sources to allowed local signals before fetching their text.
+//! Select only enabled application rules before touching notification text.
 use openlogi_core::config::notification_haptics::{
-    Alert, CodexSource, Feedback, NotificationHaptics,
+    CODEX_COMPLETE, CODEX_INPUT, CodexSource, Condition, Feedback, NotificationHaptics,
+    NotificationRule, is_codex, matches_app, terms,
 };
 use openlogi_ipc::HapticPattern;
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Source {
-    Codex,
-    Browser,
-    WeCom,
-    WeChat,
-    Outlook,
-    Custom,
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Source<'a> {
+    Codex { complete: Feedback, input: Feedback },
+    Rules(Vec<&'a NotificationRule>),
 }
 
 /// A process's displayed application name and AUMID, never the notification title.
-pub(super) fn source(id: &str, name: &str, rules: &NotificationHaptics) -> Option<Source> {
-    if !rules.listens() {
+pub(super) fn source<'a>(
+    id: &str,
+    name: &str,
+    settings: &'a NotificationHaptics,
+) -> Option<Source<'a>> {
+    if !settings.windows {
         return None;
     }
-    let id = id.trim().to_ascii_lowercase();
-    let name = name.trim().to_ascii_lowercase();
-    let any = |values: &[&str]| values.contains(&id.as_str()) || values.contains(&name.as_str());
-    // Reserve known identities even when disabled so an additional rule cannot
-    // double the Codex hook, or bypass chat privacy settings.
-    if any(&["codex", "openai.codex", "chatgpt", "openai.chatgpt"])
-        || id.starts_with("openai.codex_")
-        || id.starts_with("openai.chatgpt_")
-    {
-        return (rules.codex == CodexSource::Windows).then_some(Source::Codex);
+    if is_codex(id, name) {
+        let complete = settings.feedback(CODEX_COMPLETE);
+        let input = settings.feedback(CODEX_INPUT);
+        return (settings.codex == CodexSource::Windows
+            && (complete != Feedback::Off || input != Feedback::Off))
+            .then_some(Source::Codex { complete, input });
     }
-    if any(&[
-        "企业微信",
-        "企業微信",
-        "wecom",
-        "wxwork",
-        "wechat work",
-        "com.tencent.wxwork",
-    ]) || id.ends_with(r"\wxwork\wxwork.exe")
-        || id.starts_with("tencent.wxwork")
-    {
-        return [rules.wecom_direct, rules.wecom_mention, rules.wecom_all]
-            .iter()
-            .any(|f| *f != Feedback::Off)
-            .then_some(Source::WeCom);
+    let mut candidates = Vec::new();
+    for rule in &settings.rules {
+        if rule.feedback == Feedback::Off
+            || !matches_app(&rule.app, id, name)
+            || rule.problem().is_some()
+        {
+            continue;
+        }
+        candidates.push(rule);
+        // No later rule can win after an unconditional match.
+        if !rule.needs_text() {
+            break;
+        }
     }
-    if any(&["微信", "wechat", "weixin", "com.tencent.wechat"]) || id.starts_with("tencent.wechat")
-    {
-        return (rules.wechat != Feedback::Off).then_some(Source::WeChat);
-    }
-    if any(&[
-        "outlook",
-        "outlook (classic)",
-        "outlook (new)",
-        "microsoft outlook",
-        "microsoft.office.outlook.exe.15",
-    ]) || id.starts_with("microsoft.outlookforwindows_")
-    {
-        return (rules.outlook != Feedback::Off).then_some(Source::Outlook);
-    }
-    if any(&[
-        "chrome",
-        "google chrome",
-        "msedge",
-        "microsoft edge",
-        "firefox",
-        "mozilla firefox",
-        "brave",
-        "brave browser",
-        "vivaldi",
-        "opera",
-        "opera gx",
-        "arc",
-        "zen browser",
-    ]) || id.starts_with("microsoft.microsoftedge_")
-        || id.starts_with("mozillafirefox_")
-    {
-        return (rules.browser != Feedback::Off).then_some(Source::Browser);
-    }
-    let custom = rules.app.trim();
-    (!custom.is_empty()
-        && rules.custom != Feedback::Off
-        && (custom.eq_ignore_ascii_case(&id) || custom.eq_ignore_ascii_case(&name)))
-    .then_some(Source::Custom)
+    (!candidates.is_empty()).then_some(Source::Rules(candidates))
 }
 
-fn keywords(text: &str, terms: &str) -> bool {
-    terms.trim().is_empty()
-        || terms
-            .split([',', '，', ';', '；'])
-            .map(str::trim)
-            .any(|s| !s.is_empty() && text.contains(&s.to_lowercase()))
+fn contains_any(text: &str, list: &str) -> bool {
+    terms(list).any(|term| text.contains(&term.to_lowercase()))
 }
 
 /// A WeCom toast may prefix a message with a badge, or put an explicit
@@ -126,7 +82,10 @@ fn mentions_everyone(text: &str) -> bool {
     })
 }
 
-fn chat(text: &str, direct: Feedback, mention: Feedback) -> Feedback {
+fn chat(text: &str) -> Option<Condition> {
+    if mentions_everyone(text) {
+        return Some(Condition::Everyone);
+    }
     // A name, colon or group sender label cannot prove a direct message.
     // Only explicit badges or notification prefixes are useful evidence.
     for line in text.lines().map(str::trim) {
@@ -166,7 +125,7 @@ fn chat(text: &str, direct: Feedback, mention: Feedback) -> Feedback {
             || line.ends_with(" mentioned you")
             || line.ends_with("在群聊中@了你")
         {
-            return mention;
+            return Some(Condition::Mention);
         }
     }
     if text.lines().map(str::trim).any(|line| {
@@ -192,56 +151,71 @@ fn chat(text: &str, direct: Feedback, mention: Feedback) -> Feedback {
         .iter()
         .any(|prefix| line.starts_with(prefix))
     }) {
-        direct
+        Some(Condition::Direct)
     } else {
-        Feedback::Off
+        None
     }
 }
 
-impl Source {
-    pub(super) fn needs_text(self, r: &NotificationHaptics) -> bool {
-        match self {
-            Self::Browser => !r.browser_keywords.trim().is_empty(),
-            Self::Custom => !r.keywords.trim().is_empty(),
-            _ => true,
+fn accepts(rule: &NotificationRule, text: &str, badge: &OnceCell<Option<Condition>>) -> bool {
+    if contains_any(text, &rule.exclude)
+        || (!rule.include.trim().is_empty() && !contains_any(text, &rule.include))
+    {
+        return false;
+    }
+    match rule.condition {
+        Condition::Any => true,
+        Condition::Meeting => contains_any(
+            text,
+            "meeting reminder,meeting starts,join meeting,会议提醒,会议即将开始,加入会议,會議提醒,加入會議",
+        ),
+        condition => {
+            let kind = *badge.get_or_init(|| chat(text));
+            kind == Some(condition)
+                || (condition == Condition::DirectOrMention
+                    && matches!(kind, Some(Condition::Direct | Condition::Mention)))
         }
     }
-    pub(super) fn pattern(self, r: &NotificationHaptics, text: &str) -> Option<HapticPattern> {
+}
+
+impl Source<'_> {
+    pub(super) fn needs_text(&self) -> bool {
+        match self {
+            Self::Rules(rules) => rules.first().is_some_and(|r| r.needs_text()),
+            Self::Codex { .. } => true,
+        }
+    }
+
+    pub(super) fn pattern(&self, text: &str) -> Option<HapticPattern> {
         let text = text.to_lowercase();
-        let f = match self {
-            Self::Browser if keywords(&text, &r.browser_keywords) => r.browser,
-            Self::WeCom if mentions_everyone(&text) => r.wecom_all,
-            Self::WeCom => chat(&text, r.wecom_direct, r.wecom_mention),
-            Self::WeChat => chat(&text, r.wechat, r.wechat),
-            Self::Outlook
-                if keywords(
-                    &text,
-                    "meeting reminder,meeting starts,join meeting,会议提醒,会议即将开始,加入会议,會議提醒,加入會議",
-                ) =>
-            {
-                r.outlook
+        let mode = match self {
+            Self::Rules(rules) => {
+                let badge = OnceCell::new();
+                rules
+                    .iter()
+                    .find(|rule| accepts(rule, &text, &badge))?
+                    .feedback
             }
-            Self::Custom if keywords(&text, &r.keywords) => r.custom,
-            Self::Codex if r.codex == CodexSource::Windows => {
-                if keywords(&text, "automatic approval,auto-approved,自动审批,自动批准") {
+            Self::Codex { complete, input } => {
+                if contains_any(&text, "automatic approval,auto-approved,自动审批,自动批准")
+                {
                     Feedback::Off
-                } else if keywords(
+                } else if contains_any(
                     &text,
                     "approval required,needs your approval,needs your input,waiting for your input,question for you,需要你确认,等待你确认,需要你的批准,需要你的输入,需要你回答,等待审批,请求批准",
                 ) {
-                    r.feedback(Alert::CodexInput)
-                } else if keywords(
+                    *input
+                } else if contains_any(
                     &text,
                     "task complete,turn complete,finished working,任务完成,任务已完成,已完成任务,已完成回复",
                 ) {
-                    r.feedback(Alert::CodexComplete)
+                    *complete
                 } else {
                     Feedback::Off
                 }
             }
-            _ => Feedback::Off,
         };
-        super::haptic_notification::pattern(f)
+        super::haptic_notification::pattern(mode)
     }
 }
 
@@ -265,11 +239,21 @@ mod tests {
     use super::*;
     use HapticPattern::{Double, Single};
     fn rules() -> NotificationHaptics {
+        use openlogi_core::config::notification_haptics::{BROWSERS, WECOM};
+        let mut direct = NotificationRule::new("direct", WECOM, Feedback::Double);
+        direct.condition = Condition::Direct;
+        let mut mention = NotificationRule::new("mention", WECOM, Feedback::Double);
+        mention.condition = Condition::Mention;
+        let mut everyone = NotificationRule::new("all", WECOM, Feedback::Off);
+        everyone.condition = Condition::Everyone;
         NotificationHaptics {
             windows: true,
-            browser: Feedback::Single,
-            wecom_direct: Feedback::Double,
-            wecom_mention: Feedback::Double,
+            rules: vec![
+                NotificationRule::new("browser", BROWSERS, Feedback::Single),
+                direct,
+                mention,
+                everyone,
+            ],
             ..Default::default()
         }
     }
@@ -277,19 +261,20 @@ mod tests {
     fn only_the_selected_channel_can_report_codex() {
         let mut r = rules();
         let id = "OpenAI.Codex_example!App";
-        r.app = "ChatGPT".into();
-        r.custom = Feedback::Double;
+        r.rules
+            .push(NotificationRule::new("duplicate", id, Feedback::Double));
         assert_eq!(source(id, "ChatGPT", &r), None);
         r.codex = CodexSource::Windows;
         let c = source(id, "ChatGPT", &r).unwrap();
-        assert_eq!(c.pattern(&r, "任务已完成"), Some(Single));
-        assert_eq!(c.pattern(&r, "Needs your input"), Some(Double));
-        assert_eq!(c.pattern(&r, "自动审批"), None);
-        assert_eq!(c.pattern(&r, "Hello"), None);
+        assert_eq!(c.pattern("任务已完成"), Some(Single));
+        assert_eq!(c.pattern("Needs your input"), Some(Double));
+        assert_eq!(c.pattern("自动审批"), None);
+        assert_eq!(c.pattern("Hello"), None);
         r.codex_complete = Some(Feedback::Off);
         r.codex_input = Some(Feedback::Single);
-        assert_eq!(c.pattern(&r, "任务已完成"), None);
-        assert_eq!(c.pattern(&r, "Needs your input"), Some(Single));
+        let c = source(id, "ChatGPT", &r).unwrap();
+        assert_eq!(c.pattern("任务已完成"), None);
+        assert_eq!(c.pattern("Needs your input"), Some(Single));
         r.codex = CodexSource::Off;
         assert_eq!(source(id, "ChatGPT", &r), None);
     }
@@ -297,7 +282,10 @@ mod tests {
     fn explicit_wecom_only() {
         let mut r = rules();
         let c = source("wxwork", "企业微信", &r).unwrap();
-        assert_eq!(source(r"{apps}\WXWork\WXWork.exe", "", &r), Some(c));
+        assert_eq!(
+            source(r"{apps}\WXWork\WXWork.exe", "", &r),
+            Some(source("WXWork", "企业微信", &r).unwrap())
+        );
         for msg in [
             "[私聊] 张三",
             "Design\n[有人@我] Lee: ok",
@@ -307,7 +295,7 @@ mod tests {
             "[@我] 新需求",
             "Direct message from Pat",
         ] {
-            assert_eq!(c.pattern(&r, msg), Some(Double), "{msg}");
+            assert_eq!(c.pattern(msg), Some(Double), "{msg}");
         }
         for msg in [
             "群聊\nBob: @所有人",
@@ -322,20 +310,19 @@ mod tests {
             "群聊通知",
             "项目组: 企业微信",
         ] {
-            assert_eq!(c.pattern(&r, msg), None, "{msg}");
+            assert_eq!(c.pattern(msg), None, "{msg}");
         }
-        r.wecom_mention = Feedback::Off;
-        assert_eq!(c.pattern(&r, "[有人@我] abc"), None);
+        r.rules[2].feedback = Feedback::Off;
+        let c = source("wxwork", "企业微信", &r).unwrap();
+        assert_eq!(c.pattern("[有人@我] abc"), None);
         assert_eq!(source("x", "微信", &r), None);
         assert_eq!(source("x", "Outlook", &r), None);
     }
     #[test]
     fn group_mentions_have_their_own_wecom_setting() {
-        let mut r = NotificationHaptics {
-            windows: true,
-            wecom_all: Feedback::Double,
-            ..Default::default()
-        };
+        let mut r = rules();
+        r.rules[2].feedback = Feedback::Off;
+        r.rules[3].feedback = Feedback::Double;
         let c = source("WXWork", "企业微信", &r).unwrap();
         for msg in [
             "项目群\n王：@所有人 开会",
@@ -347,7 +334,7 @@ mod tests {
             "Lee: @Everyone lunch",
             "@ALL!",
         ] {
-            assert_eq!(c.pattern(&r, msg), Some(Double), "{msg}");
+            assert_eq!(c.pattern(msg), Some(Double), "{msg}");
         }
         for msg in [
             "普通群消息",
@@ -357,15 +344,15 @@ mod tests {
             "bob@everyone.org",
             "[有人@我]",
         ] {
-            assert_eq!(c.pattern(&r, msg), None, "{msg}");
+            assert_eq!(c.pattern(msg), None, "{msg}");
         }
-        r.wecom_mention = Feedback::Single;
-        assert_eq!(c.pattern(&r, "[有人@我] Hello"), Some(Single));
-        assert_eq!(c.pattern(&r, "[有人@我] @所有人 Hello"), Some(Double));
-        r.wechat = Feedback::Double;
-        assert_eq!(Source::WeChat.pattern(&r, "@所有人 Hello"), None);
-        r.wecom_all = Feedback::Off;
-        assert_eq!(c.pattern(&r, "@所有人 Hello"), None);
+        r.rules[2].feedback = Feedback::Single;
+        let c = source("WXWork", "企业微信", &r).unwrap();
+        assert_eq!(c.pattern("[有人@我] Hello"), Some(Single));
+        assert_eq!(c.pattern("[有人@我] @所有人 Hello"), Some(Double));
+        r.rules[3].feedback = Feedback::Off;
+        let c = source("WXWork", "企业微信", &r).unwrap();
+        assert_eq!(c.pattern("@所有人 Hello"), None);
     }
 
     #[test]
@@ -373,13 +360,17 @@ mod tests {
         let mut r = rules();
         assert_eq!(source("foo", "Chrome Help", &r), None);
         let b = source("Chrome", "Google Chrome", &r).unwrap();
-        assert_eq!(source("MSEdge", "", &r), Some(b));
-        assert!(!b.needs_text(&r));
-        assert_eq!(b.pattern(&r, ""), Some(Single));
-        r.browser_keywords = "download complete，下载完成".into();
-        assert!(b.needs_text(&r));
-        assert_eq!(b.pattern(&r, "Download Complete"), Some(Single));
-        assert_eq!(b.pattern(&r, "unrelated"), None);
+        assert_eq!(
+            source("MSEdge", "", &r),
+            Some(source("Chrome", "Google Chrome", &r).unwrap())
+        );
+        assert!(!b.needs_text());
+        assert_eq!(b.pattern(""), Some(Single));
+        r.rules[0].include = "download complete，下载完成".into();
+        let b = source("Chrome", "Google Chrome", &r).unwrap();
+        assert!(b.needs_text());
+        assert_eq!(b.pattern("Download Complete"), Some(Single));
+        assert_eq!(b.pattern("unrelated"), None);
         r.windows = false;
         assert_eq!(source("Chrome", "Google Chrome", &r), None);
     }
@@ -391,5 +382,54 @@ mod tests {
         assert!(gate.admit("chrome".to_owned(), t));
         assert!(!gate.admit("edge".to_owned(), t + Duration::from_secs(4)));
         assert!(gate.admit("edge".to_owned(), t + Duration::from_secs(5)));
+    }
+    #[test]
+    fn additional_apps_share_conditions_without_a_source_enum() {
+        let mut settings = NotificationHaptics {
+            windows: true,
+            ..Default::default()
+        };
+        let mut important = NotificationRule::new("one", "Build App", Feedback::Double);
+        important.include = "failed，超时;阻塞".into();
+        important.exclude = "test;演习".into();
+        let fallback = NotificationRule::new("two", "Example.Package!App", Feedback::Single);
+        let mut chat = NotificationRule::new("three", "Team Chat", Feedback::Double);
+        chat.condition = Condition::Mention;
+        settings.rules = vec![important, fallback, chat];
+        assert_eq!(source("unknown", "Build App Helper", &settings), None);
+        let build = source("example.package!app", "BUILD APP", &settings).unwrap();
+        assert!(build.needs_text());
+        assert_eq!(build.pattern("build FAILED"), Some(Double));
+        assert_eq!(build.pattern("任务\n超时"), Some(Double));
+        assert_eq!(build.pattern("FAILED test"), Some(Single));
+        assert_eq!(build.pattern("ok"), Some(Single));
+        let other = source("other", "Team Chat", &settings).unwrap();
+        assert_eq!(other.pattern("有人@我：review"), Some(Double));
+        assert_eq!(other.pattern("unimportant"), None);
+        settings.rules.swap(0, 1);
+        let build = source("Example.Package!App", "Build App", &settings).unwrap();
+        assert!(!build.needs_text());
+        assert_eq!(build.pattern("FAILED"), Some(Single));
+        settings.rules[0].feedback = Feedback::Off;
+        let build = source("Example.Package!App", "Build App", &settings).unwrap();
+        assert!(build.needs_text());
+        assert_eq!(build.pattern("演习 超时"), None);
+        settings.rules[1].feedback = Feedback::Off;
+        assert_eq!(source("Example.Package!App", "Build App", &settings), None);
+    }
+
+    #[test]
+    fn meetings_and_direct_messages_are_reusable_filters() {
+        let mut rules = rules();
+        let mut meeting = NotificationRule::new("a", "Example", Feedback::Double);
+        meeting.condition = Condition::Meeting;
+        let mut direct = NotificationRule::new("b", "Example", Feedback::Single);
+        direct.condition = Condition::DirectOrMention;
+        rules.rules = vec![meeting, direct];
+        let app = source("app", "Example", &rules).unwrap();
+        assert_eq!(app.pattern("加入会议"), Some(Double));
+        assert_eq!(app.pattern("[私聊] hi"), Some(Single));
+        assert_eq!(app.pattern("[有人@我] hi"), Some(Single));
+        assert_eq!(app.pattern("Alice: update"), None);
     }
 }

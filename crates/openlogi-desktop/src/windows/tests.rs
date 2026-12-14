@@ -171,3 +171,33 @@ fn every_window_opens_already_named() {
     // Linux keeps the transparent chrome its client-side titlebar draws on.
     assert_eq!(options.appears_transparent, cfg!(target_os = "linux"));
 }
+
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn notification_settings_shortcut_reuses_the_window_and_navigates(cx: &mut TestAppContext) {
+    let _locale = LOCALE_LOCK.lock().unwrap();
+    let (commands, _ipc) = tokio::sync::mpsc::unbounded_channel();
+    let handle = cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+        let state = cx.new(|_| {
+            AppState::new(Sources::in_memory(
+                Config::ephemeral(),
+                &AssetResolver::new(),
+                commands,
+            ))
+        });
+        AppState::set_global(state, cx);
+        settings::open(cx);
+        cx.global::<WindowRegistry>().settings.unwrap()
+    });
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual.debug_bounds("add-notification-rule").is_none());
+    visual.update(|_, cx| settings::open_at(settings::SettingsPage::Notifications, cx));
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(visual.debug_bounds("add-notification-rule").is_some());
+    visual.update(|_, cx| assert_eq!(cx.windows(), vec![handle.into()]));
+}

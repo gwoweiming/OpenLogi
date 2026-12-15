@@ -65,6 +65,10 @@ mod tests {
         for path in [
             openlogi_ui::action_icons::RING_CANCEL_ICON,
             "icons/check.svg",
+            #[cfg(target_os = "windows")]
+            crate::features::haptics::EDIT_ICON,
+            "icons/delete.svg",
+            "icons/play.svg",
             "icons/chevron-down.svg",
             crate::features::audio::AUDIO_ICON,
             HAPTICS_ICON,

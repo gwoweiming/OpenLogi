@@ -381,9 +381,13 @@ Common device fields are:
 
 ### Notification rules
 
-Open a supported mouse on Windows and select **Haptics**. The same tab
-contains the hardware controls, **Notification rules** and **Notification
-sources**. Choose **Add rule** and select one of two inputs.
+Open a supported mouse on Windows and select **Haptics**. Under the device
+controls, switch between four views. **Responses** shows active channels
+grouped by app. **Rules** lists all rules in priority order, including
+those on inactive channels. **Patterns** is the shared library. **Sources**
+manages apps and delivery.
+
+Choose **Add rule** in **Responses** or **Rules** and select an input.
 
 - **Windows notifications** uses a registered application. Search by name or
   ID, or enter an exact display name or AppUserModelID manually. Enable the
@@ -395,25 +399,28 @@ sources**. Choose **Add rule** and select one of two inputs.
   For sample commands see [Haptic notifications](USAGE.md#haptic-notifications).
   OpenLogi runs no additional service and opens no network port.
 
-Start with **Use preset** or **Add condition**. For example, copy **Mentions
+Start with **Presets** or **Add condition**. For example, copy **Mentions
 of me** and add a condition that the title must contain the project name.
-Every predicate is editable, including those for Codex. **Save as preset**
+Every predicate is editable, including those for Codex. **Presets → Save as preset**
 copies conditions to your library for this source type. When saving a
 Hook filter you can adapt the event key to each sender. A preset saved with
 `event = failed` can populate `action = failed` on a second sender.
 All other paths stay literal. Applying or deleting a preset leaves existing
 rules unchanged. Saving a preset is independent of saving the rule.
 
-Use **All** to require every condition or **Any** to accept one.
-**Try sample** evaluates the draft on a sample title and body or on a JSON
-sample. Sample paths are offered in the field picker. This checks just the filter, without sending a
-pulse, changing the configuration or retaining the sample. For a simulated
+Use **All** to require every condition or **Any** to accept one. Pick fields
+and comparison operators in the menus. Use the ellipsis beside a value
+to edit a list of alternatives, then return to the conditions.
+
+**Try sample** evaluates the draft on a sample title and body or on JSON.
+Switch back to the conditions to choose paths from that sample. Input stays
+in the open editor. Testing sends no pulse and writes nothing to disk. For a simulated
 manual approval use `{"hook_event_name":"PermissionRequest","$reviewer":"user"}`.
 Real events cannot supply that reviewer value.
 
-Use **Organize** on the same list to reorder, edit or delete rules, including
-those on inactive channels. Return with **Done**. Put specific rules first.
-The first enabled match wins.
+In **Rules**, the pencil opens the shared rule. The adjacent menu moves a
+rule up or down or asks to delete it. Put specific rules first. Only the
+first enabled match runs.
 An exclusion skips just that rule. To silence a term everywhere, exclude it
 from fallbacks too. Each mouse can override the default pattern
 and use **Test** with an online device, the haptic engine enabled and nonzero
@@ -421,7 +428,7 @@ intensity. Removing a rule removes its per-mouse overrides.
 
 #### Response patterns
 
-Each notification rule has one **response**. Use its menu to turn feedback
+Each notification rule has one response. In **Responses**, use its menu to turn feedback
 off, select a built-in single or double pulse, or choose a saved pattern.
 The menu shows the current choice. **Test** plays the response for this mouse.
 The rule editor uses the same choices for its shared default. Conditions and
@@ -431,14 +438,15 @@ To create a response for one event, select **New pattern** in that row.
 Saving adds it to the library and selects it for that rule on this mouse
 in one edit. Cancel leaves the library and rule unchanged.
 
-Open **Pattern library** above the rules to preview available responses.
+Open **Patterns** to preview available responses. Each mark represents
+one effect. Wider spacing means a longer pause between effects.
 Use **New pattern** here to save a sequence without assigning it. Both
 built-ins also offer **Use as template**. A copy starts with the current
 timing and has its own name and steps. Changing it leaves the original intact.
 The editor reads the connected mouse's supported effects on demand.
 **Try pattern** plays a draft without writing config or hardware settings.
 
-**Double-pulse gap**, next to the built-in double pulse in the library,
+The **Gap** control next to the built-in double pulse
 sets the pause after the first acknowledgement. The `double_gap_ms` value
 defaults to 160 and accepts integers between 1 and 1000. Very short gaps may
 feel like a single pulse. **Add step** starts with this value. A later gap
@@ -479,7 +487,7 @@ mask, with display labels in
 
 #### Sources and delivery
 
-Under **Notification sources**, choose **Add Hook** or edit a sender. A new ID used
+Under **Sources**, choose **Add Hook** or edit a sender. A new ID used
 directly in a rule inherits the generic profile. IDs use 1–64 letters or
 digits with optional dots, dashes and underscores, starting with a letter
 or digit. Matching uses the lowercased source ID supplied to the command.

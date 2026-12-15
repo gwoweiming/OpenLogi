@@ -10,22 +10,24 @@ mod sources;
 mod tests;
 
 use crate::state::AppState;
-use crate::ui::components::{PanelCard, Toggle, control_button, toggle_row};
+use crate::ui::components::{Toggle, control_button, toggle_row};
 use crate::ui::theme::{self, Typography as _};
-use gpui::{App, SharedString, rems};
+use gpui::{Anchor, App, SharedString, prelude::FluentBuilder as _, rems};
 use gpui::{InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window, div};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{
-    Disableable as _, IconName, WindowExt as _,
+    IconName, WindowExt as _,
     button::{ButtonVariant, ButtonVariants as _},
     dialog::DialogButtonProps,
     h_flex, v_flex,
 };
-use gpui_kit::component::{Icon, Selectable as _, button::Button};
+use gpui_kit::component::{Selectable as _, button::Button};
 use openlogi_core::config::notification_haptics::{
     Adapter, Channel, Feedback, HOOK_PREFIX, HookSource, Join, NotificationHaptics as Rules,
     NotificationRule, SourceBook, preset_title_key,
 };
 
+use super::EDIT_ICON;
 pub(super) use editor::open_editor;
 
 pub(super) fn mode_label(mode: Feedback) -> SharedString {
@@ -41,7 +43,7 @@ fn translated(key: &str) -> SharedString {
     rust_i18n::t!(key).into_owned().into()
 }
 
-fn app_name(app: &str, book: &SourceBook) -> SharedString {
+pub(super) fn app_name(app: &str, book: &SourceBook) -> SharedString {
     if let Some(id) = app.strip_prefix(HOOK_PREFIX) {
         let label = &book.profile(id).label;
         return if label.is_empty() {
@@ -65,59 +67,55 @@ fn preset_title(id: &str) -> SharedString {
     preset_title_key(id).map_or_else(|| id.to_owned().into(), translated)
 }
 
+pub(super) fn event_label(rule: &NotificationRule) -> SharedString {
+    if !rule.label.is_empty() {
+        return rule.label.clone().into();
+    }
+    if !rule.preset.is_empty() {
+        return preset_title(&rule.preset);
+    }
+    let Some(first) = rule.filter.clauses.first() else {
+        return tr!("alerts.any");
+    };
+    if first.op.needs_value() {
+        first.value.clone().into()
+    } else {
+        first.field.clone().into()
+    }
+}
+
 pub(super) fn rule_label(rule: &NotificationRule, book: &SourceBook) -> SharedString {
     if !rule.label.is_empty() {
         return rule.label.clone().into();
     }
     let app = app_name(&rule.app, book);
-    if !rule.preset.is_empty() {
-        let title = preset_title(&rule.preset);
-        return format!("{app} · {title}").into();
-    }
-    let Some(first) = rule.filter.clauses.first() else {
+    if rule.preset.is_empty() && rule.filter.clauses.is_empty() {
         return app;
-    };
-    let key = if first.op.needs_value() {
-        &first.value
-    } else {
-        &first.field
-    };
-    format!("{app} · {key}").into()
+    }
+    format!("{app} · {}", event_label(rule)).into()
 }
 
-fn summary(rule: &NotificationRule, settings: &Rules) -> SharedString {
-    let book = &settings.sources;
-    let mut parts = Vec::new();
-    if !book.selected(rule) {
-        parts.push(tr!("alerts.channel_off").to_string());
-    }
-    parts.push(
-        tr!(
-            "alerts.default_pulse",
-            mode = patterns::label(rule.feedback, settings)
-        )
-        .to_string(),
-    );
-    if !rule.label.is_empty() {
-        parts.push(app_name(&rule.app, book).to_string());
-    }
-    parts.push(if rule.is_hook() {
-        "Hook".to_owned()
-    } else {
-        tr!("alerts.system").to_string()
-    });
+fn condition_summary(rule: &NotificationRule) -> SharedString {
     let count = rule.filter.clauses.len();
-    parts.push(
-        if count == 0 {
-            tr!("alerts.any")
-        } else if rule.filter.join == Join::All {
-            tr!("alerts.match_all_count", count = count)
-        } else {
-            tr!("alerts.match_any_count", count = count)
-        }
-        .to_string(),
-    );
-    parts.join(" · ").into()
+    if count == 0 {
+        tr!("alerts.any")
+    } else if rule.filter.join == Join::All {
+        tr!("alerts.match_all_count", count = count)
+    } else {
+        tr!("alerts.match_any_count", count = count)
+    }
+}
+
+fn channel(rule: &NotificationRule, settings: &Rules) -> SharedString {
+    if !settings.selected(rule) {
+        tr!("alerts.channel_off")
+    } else if rule.is_hook() {
+        "Hook".into()
+    } else if !settings.windows {
+        tr!("alerts.channel_off")
+    } else {
+        "Windows".into()
+    }
 }
 
 fn current(cx: &App) -> Rules {
@@ -163,6 +161,103 @@ fn confirm_delete(rule: &NotificationRule, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// The header and each item share their grid so the data columns stay
+/// aligned with translated labels, inactive routes and long pattern names.
+fn rule_line(
+    index: Option<usize>,
+    cells: [SharedString; 4],
+    actions: impl IntoElement,
+    pal: theme::Palette,
+) -> gpui::Div {
+    let [name, channel, condition, feedback] = cells;
+    let text = |value| {
+        div()
+            .min_w_0()
+            .truncate()
+            .text_caption()
+            .text_color(pal.text_muted)
+            .child(value)
+    };
+    h_flex()
+        .w_full()
+        .gap_2()
+        .child(
+            div()
+                .w(rems(1.5))
+                .flex_shrink_0()
+                .text_right()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(index.map_or_else(|| "#".to_owned(), |i| (i + 1).to_string())),
+        )
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_2()
+                .child(text(name).flex_1().when(index.is_some(), |cell| {
+                    cell.text_body().text_color(pal.text_primary)
+                }))
+                .child(text(channel).w(gpui::relative(0.16)))
+                .child(text(condition).w(gpui::relative(0.19)))
+                .child(
+                    text(feedback)
+                        .w(gpui::relative(0.16))
+                        .when(index.is_some(), |cell| cell.text_color(pal.text_primary)),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap_1()
+                .w(rems(4.25))
+                .flex_shrink_0()
+                .justify_end()
+                .child(actions),
+        )
+}
+
+pub(super) fn ordered(settings: &Rules, cx: &App) -> gpui::Div {
+    let pal = theme::palette(cx);
+    let mut list = v_flex().w_full().gap_2();
+    if settings.rules.is_empty() {
+        return list.child(
+            div()
+                .text_body()
+                .py_4()
+                .text_color(pal.text_muted)
+                .child(tr!("alerts.empty")),
+        );
+    }
+    list = list.child(rule_line(
+        None,
+        [
+            tr!("alerts.rule_name"),
+            tr!("alerts.route"),
+            tr!("alerts.condition"),
+            tr!("alerts.pattern"),
+        ],
+        div(),
+        pal,
+    ));
+    list.children(
+        settings
+            .rules
+            .iter()
+            .enumerate()
+            .map(|(i, r)| rule_item(r, i, settings, cx)),
+    )
+    .child(
+        div()
+            .w_full()
+            .border_t_1()
+            .border_color(pal.border)
+            .pt_2()
+            .text_caption()
+            .text_color(pal.text_muted)
+            .child(tr!("alerts.order")),
+    )
+}
+
 pub(super) fn rule_item(
     rule: &NotificationRule,
     index: usize,
@@ -171,83 +266,78 @@ pub(super) fn rule_item(
 ) -> gpui::AnyElement {
     let count = settings.rules.len();
     let name = rule_label(rule, &settings.sources);
-    let description = summary(rule, settings);
-    let pal = theme::palette(cx);
-    let up = rule.id.clone();
-    let down = rule.id.clone();
+    let route = channel(rule, settings);
+    let condition = condition_summary(rule);
+    let mode = patterns::label(rule.feedback, settings);
+    let scope = if rule.label.is_empty() {
+        name.clone()
+    } else {
+        format!("{} · {name}", app_name(&rule.app, &settings.sources)).into()
+    };
+    let details = format!(
+        "{scope} · {route} · {condition} · {}",
+        tr!("alerts.default_pulse", mode = mode.clone())
+    );
     let edit = rule.clone();
-    let remove = rule.clone();
+    let original = rule.clone();
     let id = &rule.id;
-    h_flex()
-        .w_full()
-        .gap_2()
+    let edit_id = format!("rule-edit-{id}");
+    let menu_id = format!("rule-more-{id}");
+    let label = tr!("alerts.more", name = name.clone());
+    let actions = h_flex()
+        .gap_1()
         .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(
-                    div()
-                        .truncate()
-                        .text_body()
-                        .text_color(pal.text_primary)
-                        .child(name.clone()),
-                )
-                .child(
-                    div()
-                        .truncate()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(description.clone()),
-                ),
-        )
-        .child(
-            control_button(format!("rule-up-{id}"))
+            control_button(edit_id.clone())
                 .ghost()
-                .debug_selector({
-                    let key = up.clone();
-                    move || format!("rule-up-{key}")
-                })
-                .icon(IconName::ArrowUp)
-                .accessibility_label(tr!("alerts.up"))
-                .tooltip(tr!("alerts.up"))
-                .disabled(index == 0)
-                .on_click(move |_, _, cx| move_rule(&up, -1, cx)),
-        )
-        .child(
-            control_button(format!("rule-down-{id}"))
-                .ghost()
-                .debug_selector({
-                    let key = down.clone();
-                    move || format!("rule-down-{key}")
-                })
-                .icon(IconName::ArrowDown)
-                .accessibility_label(tr!("alerts.down"))
-                .tooltip(tr!("alerts.down"))
-                .disabled(index + 1 == count)
-                .on_click(move |_, _, cx| move_rule(&down, 1, cx)),
-        )
-        .child(
-            control_button(format!("rule-edit-{id}"))
-                .outline()
-                .debug_selector({
-                    let key = edit.id.clone();
-                    move || format!("rule-edit-{key}")
-                })
-                .label(tr!("alerts.edit"))
+                .debug_selector(move || edit_id)
+                .icon(gpui_kit::component::Icon::empty().path(EDIT_ICON))
+                .tooltip(format!("{} · {details}", tr!("alerts.edit_title")))
+                .accessibility_label(format!("{} · {details}", tr!("alerts.edit_title")))
                 .on_click(move |_, window, cx| open_editor(Some(&edit), window, cx)),
         )
         .child(
-            control_button(format!("rule-delete-{id}"))
+            control_button(menu_id.clone())
                 .ghost()
-                .debug_selector({
-                    let key = remove.id.clone();
-                    move || format!("rule-delete-{key}")
-                })
-                .label(tr!("alerts.delete"))
-                .on_click(move |_, window, cx| confirm_delete(&remove, window, cx)),
-        )
-        .into_any_element()
+                .debug_selector(move || menu_id)
+                .icon(IconName::Ellipsis)
+                .tooltip(label.clone())
+                .accessibility_label(label)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    let up = original.id.clone();
+                    let down = up.clone();
+                    let remove = original.clone();
+                    menu.item(
+                        PopupMenuItem::new(tr!("alerts.up"))
+                            .icon(IconName::ArrowUp)
+                            .disabled(index == 0)
+                            .on_click(move |_, _, cx| move_rule(&up, -1, cx)),
+                    )
+                    .item(
+                        PopupMenuItem::new(tr!("alerts.down"))
+                            .icon(IconName::ArrowDown)
+                            .disabled(index + 1 == count)
+                            .on_click(move |_, _, cx| move_rule(&down, 1, cx)),
+                    )
+                    .separator()
+                    .item(
+                        PopupMenuItem::new(tr!("alerts.delete"))
+                            .icon(IconName::Delete)
+                            .on_click(move |_, window, cx| {
+                                let rule = remove.clone();
+                                window
+                                    .defer(cx, move |window, cx| confirm_delete(&rule, window, cx));
+                            }),
+                    )
+                }),
+        );
+    rule_line(
+        Some(index),
+        [name, route, condition, mode],
+        actions,
+        theme::palette(cx),
+    )
+    .debug_selector(|| format!("rule-row-{id}"))
+    .into_any_element()
 }
 
 pub(super) fn add_button() -> Button {
@@ -274,28 +364,44 @@ fn form_row(label: SharedString, id: &'static str, value: impl IntoElement) -> g
         .into_any_element()
 }
 
-pub(super) fn sources_card(
+pub(super) use channels::add_button as add_source;
+pub(super) use groups::add_button as add_group;
+
+pub(super) fn application_groups(
     settings: &Rules,
-    expanded: bool,
+    back: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> gpui::Div {
+    v_flex()
+        .w_full()
+        .gap_3()
+        .child(
+            h_flex()
+                .gap_2()
+                .child(
+                    control_button("windows-groups-back")
+                        .debug_selector(|| "windows-groups-back".into())
+                        .ghost()
+                        .icon(IconName::ArrowLeft)
+                        .label(tr!("alerts.senders"))
+                        .on_click(back),
+                )
+                .child(div().text_subheading().child(tr!("alerts.windows_groups"))),
+        )
+        .child(groups::list(settings, cx))
+}
+
+pub(super) fn sources(
+    settings: &Rules,
     on_groups: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
-) -> PanelCard {
+) -> gpui::Div {
     let pal = theme::palette(cx);
     let caption = |text| div().text_caption().text_color(pal.text_muted).child(text);
-    let body = v_flex()
+    v_flex()
         .debug_selector(|| "notification-sources".into())
         .w_full()
         .gap_3()
-        .child(caption(tr!("alerts.sender_hint")))
-        .children(channels::rows(settings, cx))
-        .child(
-            div()
-                .w_full()
-                .h(gpui::px(1.))
-                .flex_shrink_0()
-                .bg(pal.border),
-        )
-        .children(expanded.then(|| groups::list(settings, cx)))
         .child(toggle_row(
             "notification-windows",
             pal,
@@ -307,13 +413,12 @@ pub(super) fn sources_card(
         ))
         .child(
             h_flex()
-                .gap_3()
-                .justify_between()
+                .gap_2()
                 .flex_wrap()
                 .child(
                     v_flex()
                         .flex_grow(1.)
-                        .flex_basis(rems(11.))
+                        .flex_basis(rems(12.))
                         .min_w_0()
                         .gap_1()
                         .child(div().text_body().child(tr!("alerts.interval")))
@@ -323,28 +428,28 @@ pub(super) fn sources_card(
                 .child(
                     control_button("notification-privacy")
                         .debug_selector(|| "notification-privacy".into())
-                        .outline()
+                        .ghost()
                         .label(tr!("alerts.access"))
                         .on_click(|_, _, cx| cx.open_url("ms-settings:privacy-notifications")),
+                )
+                .child(
+                    control_button("windows-groups")
+                        .debug_selector(|| "windows-groups".into())
+                        .outline()
+                        .label(tr!("alerts.windows_groups"))
+                        .child(IconName::ChevronRight)
+                        .on_click(on_groups),
                 ),
-        );
-    PanelCard::new(tr!("alerts.senders"), Icon::new(IconName::Settings), body).title_suffix(
-        h_flex()
-            .flex_1()
-            .justify_end()
-            .gap_2()
-            .child(
-                control_button("windows-groups")
-                    .debug_selector(|| "windows-groups".into())
-                    .outline()
-                    .label(tr!("alerts.windows_groups"))
-                    .icon(if expanded {
-                        IconName::ChevronUp
-                    } else {
-                        IconName::ChevronDown
-                    })
-                    .on_click(on_groups),
-            )
-            .child(channels::add_button()),
-    )
+        )
+        .child(
+            v_flex()
+                .w_full()
+                .gap_1()
+                .border_t_1()
+                .border_color(pal.border)
+                .pt_3()
+                .child(div().text_subheading().child("Hook"))
+                .child(caption(tr!("alerts.sender_hint"))),
+        )
+        .children(channels::rows(settings, cx))
 }

@@ -1,17 +1,15 @@
 //! Local, stateless condition checks. No agent or device participates and no
 //! samples are persisted. Only this simulator accepts a simulated reviewer.
 use super::Adapter;
+use super::hook_app;
 use super::{
     App, Context, Entity, Fields, InputEvent, InputState, RuleForm, Window, hint, input, typed,
 };
-use super::{Panel, hook_app};
 use crate::ui::components::{control_input, localize_placeholder};
 use crate::ui::theme::{self, Typography as _};
-use crate::ui::{components::control_button, theme::SelectableStyle as _};
 use gpui::{
     AppContext as _, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div, px,
 };
-use gpui_kit::component::Selectable as _;
 use gpui_kit::component::{
     h_flex,
     input::{Textarea, TextareaState},
@@ -20,7 +18,6 @@ use gpui_kit::component::{
 use serde_json::Value;
 
 pub(super) struct Preview {
-    pub(super) open: bool,
     title: Entity<InputState>,
     body: Entity<InputState>,
     id: Entity<InputState>,
@@ -29,10 +26,15 @@ pub(super) struct Preview {
 }
 
 impl Preview {
-    pub(super) fn sample(&self, cx: &App) -> Option<Value> {
-        if !self.open {
-            return None;
+    pub(super) fn focus(&self, hook: bool, window: &mut Window, cx: &mut App) {
+        if hook {
+            self.json.update(cx, |s, cx| s.focus(window, cx));
+        } else {
+            self.title.update(cx, |s, cx| s.focus(window, cx));
         }
+    }
+
+    pub(super) fn sample(&self, cx: &App) -> Option<Value> {
         let text = self.json.read(cx).value();
         serde_json::from_str(&text).ok()
     }
@@ -56,7 +58,6 @@ impl Preview {
         })
         .detach();
         Self {
-            open: false,
             title: field(cx, window),
             body: field(cx, window),
             id: field(cx, window),
@@ -93,27 +94,6 @@ enum ResultLabel {
 }
 
 impl RuleForm {
-    pub(super) fn sample_button(&self, cx: &Context<Self>) -> gpui::AnyElement {
-        control_button("rule-sample")
-            .debug_selector(|| "rule-sample".into())
-            .outline()
-            .label(tr!("alerts.try"))
-            .selected(self.preview.open)
-            .selected_segment(self.preview.open, cx)
-            .on_click(cx.listener(|form, _, window, cx| {
-                form.preview.open = !form.preview.open;
-                if !form.preview.open {
-                    form.form_focus(window, cx);
-                } else if form.hook {
-                    form.preview.json.update(cx, |s, cx| s.focus(window, cx));
-                } else {
-                    form.preview.title.update(cx, |s, cx| s.focus(window, cx));
-                }
-                form.change(Panel::None, cx);
-            }))
-            .into_any_element()
-    }
-
     fn sample_result(&self, cx: &App) -> ResultLabel {
         let preview = &self.preview;
         let filter = self.draft().value(cx);

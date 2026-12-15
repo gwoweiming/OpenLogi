@@ -151,6 +151,7 @@ fn notification_pattern_editor_previews_saves_and_reuses_across_channels(cx: &mu
     rust_i18n::set_locale("zh-CN");
     let mut panel = Panel::open(cx);
     panel.save_draft();
+    panel.click("notification-events");
     let id = panel.settings().patterns[0].id;
     let choice = Feedback::Pattern(id);
     super::select_response(&mut panel.ui, "notify-pattern-browser", "up up enter");
@@ -170,6 +171,7 @@ fn notification_pattern_editor_previews_saves_and_reuses_across_channels(cx: &mu
         panel.actions().as_slice(),
         [Command::ReloadConfig(_), Command::ReloadConfig(_)]
     ));
+    panel.click("pattern-library");
     panel.click("pattern-delete-1");
     assert_eq!(panel.settings(), bound);
     panel.click("pattern-edit-1");
@@ -190,6 +192,7 @@ fn notification_pattern_editor_previews_saves_and_reuses_across_channels(cx: &mu
         panel.actions().as_slice(),
         [Command::ReloadConfig(_)]
     ));
+    panel.click("notification-events");
     let edited = panel.try_pattern("notify-preview-browser");
     assert_eq!(effects(&edited), [(0, 1), (305, 12)]);
     panel.click("notify-reset-browser");
@@ -239,6 +242,7 @@ fn notification_pattern_editor_rejects_duplicates_caps_steps_and_respects_column
     assert!(panel.actions().is_empty());
     panel.click("dialog-cancel");
     assert_eq!(panel.settings(), saved);
+    panel.click("notification-events");
     super::select_response(&mut panel.ui, "notify-pattern-browser", "up up enter");
     panel.ui.simulate_resize(size(px(410.), px(1480.)));
     panel.ui.update(|window, cx| {
@@ -274,7 +278,7 @@ fn notification_response_picker_is_visible_without_a_library(cx: &mut TestAppCon
     let _guard = LOCALE_LOCK.lock().unwrap();
     rust_i18n::set_locale("zh-CN");
     let mut panel = Panel::open(cx);
-    panel.click("pattern-library");
+    panel.click("notification-events");
     let initial = panel.settings();
     assert!(initial.patterns.is_empty());
     for id in [
@@ -301,6 +305,7 @@ fn notification_response_picker_is_visible_without_a_library(cx: &mut TestAppCon
     panel.ui.simulate_keystrokes("escape");
     panel.refresh();
     assert!(panel.actions().is_empty());
+    panel.click("notification-events");
     panel.choose_last("notify-pattern-browser");
     panel.answer(Some(MASK));
     panel.fill("pattern-name", "Cancelled");
@@ -378,6 +383,7 @@ fn notification_response_picker_distinguishes_two_saved_patterns(cx: &mut TestAp
     let library = panel.settings();
     assert_eq!(library.rules, initial.rules);
     assert_eq!(library.patterns.len(), 2);
+    panel.click("notification-events");
     let before = super::notification_columns(&mut panel.ui);
     for (keys, index, effect) in [("up up enter", 1, 11), ("up up up enter", 0, 27)] {
         panel.click("notify-pattern-hook_complete");
@@ -413,6 +419,7 @@ fn notification_response_picker_distinguishes_two_saved_patterns(cx: &mut TestAp
 fn notification_response_picker_refuses_to_bind_a_stale_draft(cx: &mut TestAppContext) {
     let _guard = LOCALE_LOCK.lock().unwrap();
     let mut panel = Panel::open(cx);
+    panel.click("notification-events");
     panel.choose_last("notify-pattern-browser");
     panel.answer(Some(MASK));
     panel.fill("pattern-name", "Draft");

@@ -537,40 +537,147 @@ fn notification_rules_and_sources_share_the_haptics_tab(cx: &mut gpui::TestAppCo
         crate::ui::theme::apply_scale(window, UiScale::ExtraLarge);
         window.draw(cx).clear(cx);
     });
-    for id in [
-        "add-notification-rule",
-        "notify-preview-browser",
-        "add-hook-source",
-        "edit-hook-codex",
-        "route-codex-Hooks",
-        "notification-privacy",
-        "notification-windows-control",
-    ] {
-        let rect = visual
-            .debug_bounds(id)
-            .unwrap_or_else(|| panic!("missing {id}"));
-        assert!(
-            rect.size.width > px(0.) && rect.right() <= px(900.),
-            "{id} {rect:?}"
-        );
+    let pages = [
+        "notification-events",
+        "manage-notifications",
+        "pattern-library",
+        "notification-inputs",
+    ];
+    let toolbar = |ui: &mut gpui::VisualTestContext| {
+        pages.map(|name| {
+            ui.debug_bounds(name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+        })
+    };
+    let original = toolbar(&mut visual);
+    for pair in original.windows(2) {
+        assert_eq!(pair[0].top(), pair[1].top());
+        assert!(pair[0].right() <= pair[1].left());
     }
-    click_notification(&mut visual, "manage-notifications");
-    assert!(visual.debug_bounds("notify-preview-browser").is_none());
-    assert!(visual.debug_bounds("rule-edit-browser").is_some());
-    assert!(
-        visual.debug_bounds("rule-edit-toast_input").is_some(),
-        "the inactive transport remains editable"
-    );
-    assert!(visual.debug_bounds("rule-edit-hook_approval").is_some());
-    assert!(visual.debug_bounds("notification-sources").is_some());
-    click_notification(&mut visual, "rule-delete-browser");
-    visual.simulate_keystrokes("escape");
-    visual.run_until_parked();
-    visual.update(|window, cx| window.draw(cx).clear(cx));
-    click_notification(&mut visual, "manage-notifications");
-    assert!(visual.debug_bounds("notify-preview-browser").is_some());
+    for page in [0, 2, 1, 3, 0] {
+        click_notification(&mut visual, pages[page]);
+        assert_eq!(toolbar(&mut visual), original, "navigation moved");
+        for (i, id) in [
+            "notify-preview-browser",
+            "rule-edit-browser",
+            "pattern-new",
+            "notification-sources",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(
+                visual.debug_bounds(id).is_some(),
+                i == page,
+                "unexpected content {id} on {page}"
+            );
+        }
+        if page == 1 {
+            assert!(
+                visual.debug_bounds("rule-edit-toast_input").is_some(),
+                "inactive routes are still editable"
+            );
+            assert!(visual.debug_bounds("rule-edit-hook_approval").is_some());
+            assert!(visual.debug_bounds("rule-more-browser").is_some());
+            assert!(visual.debug_bounds("rule-delete-browser").is_none());
+        } else if page == 2 {
+            let first = visual.debug_bounds("pattern-test-Single").unwrap();
+            let second = visual.debug_bounds("pattern-test-Double").unwrap();
+            assert_eq!(first.left(), second.left());
+            assert_eq!(first.right(), second.right());
+            assert!(visual.debug_bounds("notification-double-gap").is_some());
+        } else if page == 3 {
+            for id in [
+                "add-hook-source",
+                "edit-hook-codex",
+                "route-codex-Hooks",
+                "notification-privacy",
+                "notification-windows-control",
+            ] {
+                let rect = visual
+                    .debug_bounds(id)
+                    .unwrap_or_else(|| panic!("missing {id}"));
+                assert!(
+                    rect.size.width > px(0.) && rect.right() <= px(900.),
+                    "{id} {rect:?}"
+                );
+            }
+            click_notification(&mut visual, "windows-groups");
+            assert!(visual.debug_bounds("add-windows-group").is_some());
+            assert!(
+                visual
+                    .debug_bounds("notification-windows-control")
+                    .is_none()
+            );
+            assert!(visual.debug_bounds("edit-hook-codex").is_none());
+            click_notification(&mut visual, "windows-groups-back");
+            assert!(
+                visual
+                    .debug_bounds("notification-windows-control")
+                    .is_some()
+            );
+        }
+    }
     assert!(visual.debug_bounds("notify-preview-toast_input").is_none());
     assert_eq!(visual.update(|_, cx| cx.windows().len()), 1);
+    assert!(notification_actions(&mut receiver).is_empty());
+    rust_i18n::set_locale("en");
+}
+
+#[cfg(target_os = "windows")]
+#[gpui::test]
+fn notification_rule_list_is_compact_and_aligned_at_the_device_card_width(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{px, size};
+    let _locale = crate::services::i18n::LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("zh-CN");
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        crate::ui::theme::register_builtin_themes(cx);
+    });
+    let (_, _, mut receiver) = install_notification_mouse(cx);
+    let mut ui = open_notification_panel(cx, &mut receiver);
+    ui.simulate_resize(size(px(680.), px(750.)));
+    ui.update(|window, cx| window.draw(cx).clear(cx));
+    let events = ui.debug_bounds("notification-events").unwrap();
+    click_notification(&mut ui, "manage-notifications");
+    let mut last = events.bottom();
+    let mut edge = None;
+    macro_rules! coordinates {
+        ($id:literal) => {
+            (
+                concat!("rule-row-", $id),
+                concat!("rule-edit-", $id),
+                concat!("rule-more-", $id),
+            )
+        };
+    }
+    for (id, edit, actions) in [
+        coordinates!("hook_complete"),
+        coordinates!("hook_question"),
+        coordinates!("hook_approval"),
+        coordinates!("toast_input"),
+        coordinates!("toast_complete"),
+        coordinates!("browser"),
+        coordinates!("wecom_direct"),
+        coordinates!("wecom_mention"),
+        coordinates!("wecom_all"),
+    ] {
+        let row = ui.debug_bounds(id).expect("one row per rule");
+        let pen = ui.debug_bounds(edit).unwrap();
+        let more = ui.debug_bounds(actions).unwrap();
+        assert!(
+            row.top() > last && row.bottom() <= px(750.),
+            "row {id} {row:?}"
+        );
+        assert!(pen.right() < more.left() && more.right() <= row.right());
+        let columns = (pen.left(), more.left());
+        assert_eq!(*edge.get_or_insert(columns), columns);
+        last = row.bottom();
+    }
+    click_notification(&mut ui, "notification-events");
+    assert_eq!(events, ui.debug_bounds("notification-events").unwrap());
     assert!(notification_actions(&mut receiver).is_empty());
     rust_i18n::set_locale("en");
 }
@@ -754,8 +861,9 @@ fn enter_test_filters(visual: &mut gpui::VisualTestContext) {
     click_notification(visual, "clause-value-0");
     visual.simulate_input("Failed，超时");
     click_notification(visual, "rule-add-clause");
-    click_notification(visual, "clause-op-1");
-    click_notification(visual, "operator-Excludes");
+    let before = visual.debug_bounds("clause-value-1").expect("second value");
+    select_response(visual, "clause-op-1", "down down enter");
+    assert_eq!(visual.debug_bounds("clause-value-1").unwrap(), before);
     click_notification(visual, "clause-value-1");
     visual.simulate_input("test");
 }

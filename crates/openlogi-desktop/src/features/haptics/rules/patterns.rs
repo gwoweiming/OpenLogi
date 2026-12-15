@@ -37,10 +37,10 @@ pub(in crate::features::haptics) fn label(mode: Feedback, settings: &Rules) -> S
     mode_label(mode)
 }
 
-/// One selection model for a rule default and a per-mouse override. Off
-/// skips the event. Both built-in and saved responses use the same binding.
+pub(in crate::features::haptics) const PICKER_WIDTH: gpui::Rems = rems(11.75);
 const BUILT_INS: [Feedback; 2] = [Feedback::Single, Feedback::Double];
 
+/// Rule defaults and per-mouse overrides share a menu, even before the first custom pattern.
 pub(super) fn picker(
     id: String,
     selected: Feedback,
@@ -62,7 +62,7 @@ pub(super) fn picker(
     control_button(id.clone())
         .debug_selector(move || id)
         .outline()
-        .w(rems(11.75))
+        .w(PICKER_WIDTH)
         .accessibility_label(hint.clone())
         .tooltip(hint)
         .child(div().flex_1().min_w_0().truncate().child(name))
@@ -140,26 +140,6 @@ pub(in crate::features::haptics) fn row_picker(
     )
 }
 
-pub(in crate::features::haptics) fn button(
-    count: usize,
-    expanded: bool,
-    toggle: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
-) -> super::Button {
-    control_button("pattern-library")
-        .debug_selector(|| "pattern-library".into())
-        .outline()
-        .label(tr!(
-            "alerts.pattern_library",
-            count = count + BUILT_INS.len()
-        ))
-        .icon(if expanded {
-            IconName::ChevronUp
-        } else {
-            IconName::ChevronDown
-        })
-        .on_click(toggle)
-}
-
 fn describe(pattern: &SavedPattern) -> String {
     use std::fmt::Write as _;
     let mut value = effect_label(pattern.sequence.first).to_string();
@@ -200,34 +180,71 @@ fn confirm_delete(target: SavedPattern, window: &mut Window, cx: &mut App) {
     });
 }
 
-fn library_header(key: &DeviceKey, cx: &App) -> gpui::Div {
+pub(in crate::features::haptics) fn new_button(key: &DeviceKey) -> super::Button {
+    let device = key.clone();
+    control_button("pattern-new")
+        .debug_selector(|| "pattern-new".into())
+        .outline()
+        .icon(IconName::Plus)
+        .label(tr!("alerts.pattern_new"))
+        .on_click(move |_, window, cx| {
+            editor::open(device.clone(), editor::Target::Library(None), window, cx);
+        })
+}
+
+// One mark per effect, with a small minimum gap for very quick pairs.
+// The drawing encodes timing, never a claim about the strength of a waveform.
+fn rhythm(gaps: impl IntoIterator<Item = u16>, cx: &App) -> gpui::Div {
     let pal = theme::palette(cx);
-    let key_for_new = key.clone();
+    let mark = || {
+        div()
+            .w_1()
+            .h_4()
+            .flex_shrink_0()
+            .rounded_full()
+            .bg(pal.text_primary)
+    };
+    let mut strip = h_flex()
+        .w(rems(6.5))
+        .h_7()
+        .px_2()
+        .rounded(pal.control_radius)
+        .bg(pal.control)
+        .flex_shrink_0()
+        .child(mark());
+    for ms in gaps {
+        strip = strip
+            .child(div().w(rems(0.2 + f32::from(ms) / 320.0)).flex_shrink_0())
+            .child(mark());
+    }
+    strip
+}
+
+fn pattern_row(
+    identity: impl IntoElement,
+    test: gpui::AnyElement,
+    actions: impl IntoElement,
+) -> gpui::Div {
     h_flex()
         .w_full()
+        .flex_wrap()
+        .justify_end()
         .gap_2()
+        .py_1()
         .child(
-            div().flex_1().min_w_0().child(
-                div()
-                    .text_caption()
-                    .text_color(pal.text_muted)
-                    .child(tr!("alerts.pattern_library_hint")),
-            ),
+            h_flex()
+                .flex_basis(rems(16.))
+                .flex_grow(1.)
+                .min_w_0()
+                .gap_2()
+                .child(identity),
         )
         .child(
-            control_button("pattern-new")
-                .debug_selector(|| "pattern-new".into())
-                .outline()
-                .icon(IconName::Plus)
-                .label(tr!("alerts.pattern_new"))
-                .on_click(move |_, window, cx| {
-                    editor::open(
-                        key_for_new.clone(),
-                        editor::Target::Library(None),
-                        window,
-                        cx,
-                    );
-                }),
+            h_flex()
+                .gap_2()
+                .flex_shrink_0()
+                .child(test)
+                .child(h_flex().gap_1().w(rems(8.)).justify_end().child(actions)),
         )
 }
 
@@ -241,41 +258,27 @@ fn builtin_row(
     let key = key.clone();
     let title = label(mode, settings);
     let source = tr!("alerts.pattern_copy_hint", name = title.clone());
-    let pal = theme::palette(cx);
-    h_flex()
+    let pair = mode == Feedback::Double;
+    let identity = h_flex()
         .w_full()
-        .flex_wrap()
-        .justify_end()
         .gap_2()
-        .child(
-            h_flex()
-                .flex_grow(1.)
-                .flex_basis(rems(7.))
-                .gap_2()
-                .child(div().text_body().child(title))
-                .child(
-                    div()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(tr!("alerts.pattern_builtin_tag")),
-                ),
-        )
-        .children(
-            (mode == Feedback::Double).then(|| super::interval::gap_button(settings.double_gap_ms)),
-        )
-        .child(
-            h_flex().gap_2().child(test).child(
-                control_button(format!("pattern-template-{mode:?}"))
-                    .debug_selector(move || format!("pattern-template-{mode:?}"))
-                    .outline()
-                    .label(tr!("alerts.pattern_copy"))
-                    .accessibility_label(source.clone())
-                    .tooltip(source)
-                    .on_click(move |_, window, cx| {
-                        editor::open(key.clone(), editor::Target::Template(mode), window, cx);
-                    }),
-            ),
-        )
+        .flex_wrap()
+        .child(rhythm(
+            pair.then(|| settings.double_gap_ms.into_inner()),
+            cx,
+        ))
+        .child(div().text_body().child(title))
+        .children(pair.then(|| super::interval::gap_button(settings.double_gap_ms)));
+    let copy = control_button(format!("pattern-template-{mode:?}"))
+        .debug_selector(move || format!("pattern-template-{mode:?}"))
+        .ghost()
+        .label(tr!("alerts.pattern_copy"))
+        .accessibility_label(source.clone())
+        .tooltip(source)
+        .on_click(move |_, window, cx| {
+            editor::open(key.clone(), editor::Target::Template(mode), window, cx);
+        });
+    pattern_row(identity, test, copy)
 }
 
 pub(in crate::features::haptics) fn list(
@@ -284,91 +287,132 @@ pub(in crate::features::haptics) fn list(
     state: &AppState,
     test: impl Fn(Feedback) -> gpui::AnyElement,
     cx: &App,
-) -> impl IntoElement {
+) -> gpui::Div {
     let pal = theme::palette(cx);
     let caption = |text| div().text_caption().text_color(pal.text_muted).child(text);
-    v_flex()
+    let mut list = v_flex()
         .w_full()
-        .gap_3()
-        .pb_3()
-        .border_b_1()
-        .border_color(pal.border)
-        .child(library_header(key, cx))
+        .gap_2()
+        .child(caption(tr!("alerts.pattern_builtin")))
         .children(
             BUILT_INS
                 .into_iter()
                 .map(|mode| builtin_row(key, mode, settings, test(mode), cx)),
         )
-        .children(settings.patterns.iter().map(|pattern| {
-            let (rules, devices) = state.notification_pattern_usage(pattern.id);
-            let used = rules + devices > 0;
-            let refs = if used {
-                tr!("alerts.pattern_linked", rules = rules, devices = devices)
-            } else {
-                tr!("alerts.pattern_free")
-            };
-            let saved = pattern.clone();
-            let remove = saved.clone();
-            let key = key.clone();
-            let id = pattern.id;
-            let sequence = describe(pattern);
-            h_flex()
-                .w_full()
-                .gap_2()
+        .child(
+            div()
+                .border_t_1()
+                .border_color(pal.border)
+                .pt_3()
+                .child(caption(tr!("alerts.pattern_mine"))),
+        );
+    if settings.patterns.is_empty() {
+        return list.child(div().pb_2().child(caption(tr!("alerts.pattern_empty"))));
+    }
+    list =
+        list.children(settings.patterns.iter().map(|pattern| {
+            saved_row(key, state, pattern, test(Feedback::Pattern(pattern.id)), cx)
+        }));
+    list.child(caption(tr!("alerts.pattern_library_hint")))
+}
+
+fn saved_row(
+    key: &DeviceKey,
+    state: &AppState,
+    pattern: &SavedPattern,
+    test: gpui::AnyElement,
+    cx: &App,
+) -> gpui::Div {
+    let pal = theme::palette(cx);
+    let (rules, devices) = state.notification_pattern_usage(pattern.id);
+    let used = rules + devices > 0;
+    let refs = if used {
+        tr!("alerts.pattern_linked", rules = rules, devices = devices)
+    } else {
+        tr!("alerts.pattern_free")
+    };
+    let saved = pattern.clone();
+    let remove = saved.clone();
+    let key = key.clone();
+    let id = pattern.id;
+    let sequence = describe(pattern);
+    let summary = format!("{} · {sequence} · {refs}", pattern.name);
+    let identity = h_flex()
+        .w_full()
+        .min_w_0()
+        .gap_2()
+        .child(rhythm(
+            pattern
+                .sequence
+                .then
+                .iter()
+                .map(|p| p.after_ms.into_inner()),
+            cx,
+        ))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap_1()
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .items_baseline()
                         .child(
-                            h_flex()
-                                .w_full()
-                                .gap_2()
-                                .flex_wrap()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_body()
-                                        .child(pattern.name.clone()),
-                                )
-                                .child(caption(refs)),
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_body()
+                                .child(pattern.name.clone()),
                         )
                         .child(
                             div()
-                                .text_caption()
                                 .truncate()
+                                .text_caption()
                                 .text_color(pal.text_muted)
-                                .child(sequence),
+                                .child(refs),
                         ),
                 )
-                .child(test(Feedback::Pattern(id)))
                 .child(
-                    control_button(format!("pattern-edit-{id}"))
-                        .debug_selector(move || format!("pattern-edit-{id}"))
-                        .outline()
-                        .label(tr!("alerts.edit"))
-                        .on_click(move |_, window, cx| {
-                            editor::open(
-                                key.clone(),
-                                editor::Target::Library(Some(saved.clone())),
-                                window,
-                                cx,
-                            );
-                        }),
-                )
-                .child(
-                    control_button(format!("pattern-delete-{id}"))
-                        .debug_selector(move || format!("pattern-delete-{id}"))
-                        .ghost()
-                        .label(tr!("alerts.delete"))
-                        .disabled(used)
-                        .tooltip(if used {
-                            tr!("alerts.pattern_used")
-                        } else {
-                            tr!("alerts.pattern_remove")
-                        })
-                        .on_click(move |_, window, cx| confirm_delete(remove.clone(), window, cx)),
-                )
-        }))
+                    div()
+                        .truncate()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(sequence),
+                ),
+        );
+    let actions = h_flex()
+        .gap_1()
+        .child(
+            control_button(format!("pattern-edit-{id}"))
+                .debug_selector(move || format!("pattern-edit-{id}"))
+                .ghost()
+                .label(tr!("alerts.edit"))
+                .tooltip(summary)
+                .accessibility_label(format!("{} · {}", tr!("alerts.edit"), pattern.name))
+                .on_click(move |_, window, cx| {
+                    editor::open(
+                        key.clone(),
+                        editor::Target::Library(Some(saved.clone())),
+                        window,
+                        cx,
+                    );
+                }),
+        )
+        .child(
+            control_button(format!("pattern-delete-{id}"))
+                .debug_selector(move || format!("pattern-delete-{id}"))
+                .ghost()
+                .icon(IconName::Delete)
+                .accessibility_label(format!("{} · {}", tr!("alerts.delete"), pattern.name))
+                .disabled(used)
+                .tooltip(if used {
+                    tr!("alerts.pattern_used")
+                } else {
+                    tr!("alerts.pattern_remove")
+                })
+                .on_click(move |_, window, cx| confirm_delete(remove.clone(), window, cx)),
+        );
+    pattern_row(identity, test, actions)
 }

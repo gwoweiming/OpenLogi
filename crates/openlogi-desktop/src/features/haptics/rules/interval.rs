@@ -12,7 +12,9 @@ use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, Styled as _, div, px,
 };
-use gpui_kit::component::{WindowExt as _, input::InputState, v_flex};
+use gpui_kit::component::{
+    Icon, WindowExt as _, button::ButtonVariants as _, input::InputState, v_flex,
+};
 use openlogi_core::config::notification_haptics::DoubleGap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,10 +107,13 @@ pub(super) fn cooldown(seconds: u16) -> super::Button {
 }
 
 pub(in crate::features::haptics) fn gap_button(gap: DoubleGap) -> super::Button {
-    Interval::Pair(gap).button(
-        "notification-double-gap",
-        tr!("alerts.gap_value", ms = gap.into_inner()),
-    )
+    Interval::Pair(gap)
+        .button(
+            "notification-double-gap",
+            tr!("alerts.gap_value", ms = gap.into_inner()),
+        )
+        .ghost()
+        .icon(Icon::empty().path(super::EDIT_ICON))
 }
 
 struct IntervalForm {

@@ -1,4 +1,7 @@
-use super::{AppState, Feedback, NotificationRule, add_button, current, rule_item, sources_card};
+use super::{
+    AppState, Feedback, NotificationRule, add_button, add_group, add_source, application_groups,
+    current, rule_item, sources,
+};
 use crate::services::{assets::AssetResolver, i18n::LOCALE_LOCK};
 use crate::state::{Sources, StateEvent};
 use gpui::{
@@ -29,15 +32,25 @@ impl Render for Harness {
                     .enumerate()
                     .map(|(i, r)| rule_item(r, i, &settings, cx)),
             )
-            .child(sources_card(
-                &settings,
-                self.groups_visible,
-                cx.listener(|view, _, _, cx| {
-                    view.groups_visible = !view.groups_visible;
-                    cx.notify();
-                }),
-                cx,
-            ))
+            .child(if self.groups_visible {
+                v_flex().child(add_group()).child(application_groups(
+                    &settings,
+                    cx.listener(|view, _, _, cx| {
+                        view.groups_visible = false;
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+            } else {
+                v_flex().child(add_source()).child(sources(
+                    &settings,
+                    cx.listener(|view, _, _, cx| {
+                        view.groups_visible = true;
+                        cx.notify();
+                    }),
+                    cx,
+                ))
+            })
     }
 }
 
@@ -88,6 +101,12 @@ fn click(visual: &mut VisualTestContext, id: &'static str) {
     redraw(visual);
 }
 
+fn menu(visual: &mut VisualTestContext, id: &'static str, keys: &str) {
+    click(visual, id);
+    visual.simulate_keystrokes(keys);
+    redraw(visual);
+}
+
 #[gpui::test]
 fn notification_rules_reorder_and_confirm_deletion(cx: &mut TestAppContext) {
     let _locale = LOCALE_LOCK.lock().unwrap();
@@ -102,16 +121,16 @@ fn notification_rules_reorder_and_confirm_deletion(cx: &mut TestAppContext) {
                 .collect::<Vec<_>>()
         })
     };
-    click(&mut visual, "rule-up-second");
+    menu(&mut visual, "rule-more-second", "down enter");
     assert_eq!(ids(&mut visual), ["second", "first"]);
-    click(&mut visual, "rule-down-second");
+    menu(&mut visual, "rule-more-second", "down down enter");
     assert_eq!(ids(&mut visual), ["first", "second"]);
-    click(&mut visual, "rule-delete-first");
+    menu(&mut visual, "rule-more-first", "up enter");
     assert!(visual.update(gpui_kit::component::WindowExt::has_active_dialog));
     visual.simulate_keystrokes("escape");
     redraw(&mut visual);
     assert_eq!(ids(&mut visual), ["first", "second"]);
-    click(&mut visual, "rule-delete-first");
+    menu(&mut visual, "rule-more-first", "up enter");
     visual.simulate_keystrokes("enter");
     redraw(&mut visual);
     assert_eq!(ids(&mut visual), ["second"]);
@@ -239,9 +258,10 @@ fn notification_clauses_fit_and_presets_are_copies_at_both_scales(cx: &mut TestA
         }
         click(&mut visual, "remove-1");
         assert!(visual.debug_bounds("clause-value-2").is_none());
-        click(&mut visual, "expand-0");
+        click(&mut visual, "edit-values-0");
         assert!(visual.debug_bounds("clause-lines-0").is_some());
-        click(&mut visual, "expand-0");
+        assert!(visual.debug_bounds("clause-value-1").is_none());
+        click(&mut visual, "values-done");
     }
     click(&mut visual, "dialog-cancel");
     assert_eq!(visual.update(|_, cx| current(cx)).rules.len(), 2);
@@ -263,12 +283,13 @@ fn notification_custom_hook_path_and_preview_survive_a_channel_switch(cx: &mut T
     click(&mut ui, "hook-help");
     assert!(ui.debug_bounds("copy-hook-json").is_some());
     assert!(ui.debug_bounds("copy-hook-event").is_some());
+    assert!(ui.debug_bounds("rule-filter").is_none());
+    click(&mut ui, "rule-conditions");
     click(&mut ui, "rule-add-clause");
     click(&mut ui, "clause-value-0");
     ui.simulate_input("MyEvent");
     click(&mut ui, "rule-add-clause");
-    click(&mut ui, "clause-field-1");
-    click(&mut ui, "field-custom");
+    menu(&mut ui, "clause-field-1", "up enter");
     click(&mut ui, "clause-path-1");
     ui.simulate_input("payload.jobs.0.state");
     click(&mut ui, "clause-value-1");
@@ -279,14 +300,17 @@ fn notification_custom_hook_path_and_preview_survive_a_channel_switch(cx: &mut T
     click(&mut ui, "rule-sample");
     ui.simulate_input(r#"{"event":"MyEvent","payload":{"jobs":[{"state":"ok"}]}}"#);
     redraw(&mut ui);
-    click(&mut ui, "clause-field-1");
-    assert!(ui.debug_bounds("field-payload.jobs.0.state").is_some());
-    click(&mut ui, "field-payload.jobs.0.state");
     assert!(ui.debug_bounds("sample-miss").is_some());
+    assert!(ui.debug_bounds("rule-filter").is_none());
+    click(&mut ui, "rule-conditions");
+    // The JSON sample still contributes a suggested path after leaving Test.
+    menu(&mut ui, "clause-field-1", "up up enter");
+    assert!(ui.debug_bounds("clause-path-1").is_some());
     click(&mut ui, "join-Any");
-    assert!(ui.debug_bounds("sample-match").is_some());
-    click(&mut ui, "join-All");
     click(&mut ui, "rule-sample");
+    assert!(ui.debug_bounds("sample-match").is_some());
+    click(&mut ui, "rule-conditions");
+    click(&mut ui, "join-All");
     click(&mut ui, "dialog-save");
     let settings = ui.update(|_, cx| current(cx));
     assert_eq!(settings.rules.len(), 3);
@@ -308,6 +332,7 @@ fn notification_filters_saved_as_presets_do_not_alias_the_original_rule(cx: &mut
     rust_i18n::set_locale("en");
     let mut ui = manager(cx);
     click(&mut ui, "rule-edit-first");
+    click(&mut ui, "rule-presets");
     click(&mut ui, "rule-store");
     click(&mut ui, "preset-name");
     ui.simulate_input("Escalation");
@@ -320,8 +345,7 @@ fn notification_filters_saved_as_presets_do_not_alias_the_original_rule(cx: &mut
     ui.simulate_input("Build Monitor");
     click(&mut ui, "rule-presets");
     click(&mut ui, "saved-0");
-    click(&mut ui, "clause-field-0");
-    click(&mut ui, "field-title");
+    menu(&mut ui, "clause-field-0", "down down enter");
     click(&mut ui, "rule-sample");
     click(&mut ui, "sample-body");
     ui.simulate_input("URGENT");
@@ -357,7 +381,7 @@ fn notification_named_hooks_reuse_sources_and_keep_codex_fields_separate(cx: &mu
     let mut ui = manager(cx);
     click(&mut ui, "add-notification-rule");
     click(&mut ui, "channel-hook");
-    assert!(ui.debug_bounds("hook-use-codex").is_some());
+    assert!(ui.debug_bounds("hook-sources").is_some());
     click(&mut ui, "hook-source");
     ui.simulate_input("ci");
     click(&mut ui, "rule-presets");
@@ -367,8 +391,9 @@ fn notification_named_hooks_reuse_sources_and_keep_codex_fields_separate(cx: &mu
     ui.simulate_input(r#"{"event":"failed"}"#);
     redraw(&mut ui);
     assert!(ui.debug_bounds("sample-match").is_some());
-    click(&mut ui, "clause-field-0");
-    click(&mut ui, "field-status");
+    click(&mut ui, "rule-conditions");
+    menu(&mut ui, "clause-field-0", "down down down down enter");
+    click(&mut ui, "rule-sample");
     assert!(ui.debug_bounds("sample-miss").is_some());
     click(&mut ui, "dialog-save");
     let saved = ui.update(|_, cx| current(cx));
@@ -379,8 +404,7 @@ fn notification_named_hooks_reuse_sources_and_keep_codex_fields_separate(cx: &mu
     );
     click(&mut ui, "add-notification-rule");
     click(&mut ui, "channel-hook");
-    assert!(ui.debug_bounds("hook-use-ci").is_some());
-    click(&mut ui, "hook-use-codex");
+    menu(&mut ui, "hook-sources", "up enter");
     click(&mut ui, "dialog-save");
     assert!(ui.debug_bounds("rule-error").is_some());
     click(&mut ui, "rule-presets");
@@ -426,7 +450,7 @@ fn notification_add_a_sender_edit_event_name_and_route_by_settings(cx: &mut Test
     click(&mut ui, "route-ci-Hooks");
     click(&mut ui, "add-notification-rule");
     click(&mut ui, "channel-hook");
-    click(&mut ui, "hook-use-ci");
+    menu(&mut ui, "hook-sources", "down enter");
     click(&mut ui, "rule-presets");
     click(&mut ui, "preset-event_failed");
     click(&mut ui, "rule-sample");
@@ -543,6 +567,7 @@ fn notification_saved_hook_template_adapts_to_the_target_source(cx: &mut TestApp
     ui.simulate_input("runner-a");
     click(&mut ui, "rule-presets");
     click(&mut ui, "preset-event_failed");
+    click(&mut ui, "rule-presets");
     click(&mut ui, "rule-store");
     assert!(ui.debug_bounds("preset-event-path").is_some());
     click(&mut ui, "preset-name");
@@ -551,7 +576,7 @@ fn notification_saved_hook_template_adapts_to_the_target_source(cx: &mut TestApp
     click(&mut ui, "dialog-cancel");
     click(&mut ui, "add-notification-rule");
     click(&mut ui, "channel-hook");
-    click(&mut ui, "hook-use-runner-b");
+    menu(&mut ui, "hook-sources", "up enter");
     click(&mut ui, "rule-presets");
     click(&mut ui, "saved-0");
     click(&mut ui, "rule-sample");

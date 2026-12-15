@@ -63,30 +63,25 @@ fn remove(group: &AppGroup, window: &mut Window, cx: &mut App) {
     });
 }
 
+pub(in crate::features::haptics) fn add_button() -> super::Button {
+    control_button("add-windows-group")
+        .debug_selector(|| "add-windows-group".into())
+        .outline()
+        .icon(IconName::Plus)
+        .label(tr!("alerts.add_group"))
+        .on_click(|_, window, cx| open(None, window, cx))
+}
+
 pub(super) fn list(settings: &Rules, cx: &App) -> gpui::Div {
     let pal = theme::palette(cx);
     v_flex()
         .w_full()
         .gap_2()
         .child(
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_caption()
-                        .text_color(pal.text_muted)
-                        .child(tr!("alerts.groups_hint")),
-                )
-                .child(
-                    control_button("add-windows-group")
-                        .debug_selector(|| "add-windows-group".into())
-                        .outline()
-                        .icon(IconName::Plus)
-                        .label(tr!("alerts.add_group"))
-                        .on_click(|_, window, cx| open(None, window, cx)),
-                ),
+            div()
+                .text_caption()
+                .text_color(pal.text_muted)
+                .child(tr!("alerts.groups_hint")),
         )
         .children(settings.sources.groups.iter().map(|g| {
             let name = app_name(&g.id, &settings.sources);

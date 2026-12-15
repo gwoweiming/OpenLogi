@@ -154,32 +154,35 @@ the ring and notification pulses. Run `openlogi diag haptics` without
 options to inspect the device. The diagnostic write flags affect hardware
 directly and do not save preferences.
 
-On Windows open **Haptics → Notification rules → Add rule**. Select
-**Windows notifications** or **Hook**, choose a preset or add your own
-conditions and set the default pattern. **Try sample** checks only the
-draft. Use **Organize** to change the shared [rule order](CONFIGURATION.md#notification-rules).
-Choose a pattern directly in the list to override it for this mouse.
+On Windows, use **Haptics → Responses** for this mouse. **Rules** shows
+the shared [rule order](CONFIGURATION.md#notification-rules), channel,
+conditions and default response. Use the pencil to edit a rule or the
+adjacent menu to change its position or delete it.
 
-On the same tab, **Notification sources** contains the Windows listener,
-notification access, app groups, the per-app interval and Hook sources.
+Choose **Add rule** for Windows notifications or a Hook. Choose a preset
+or add conditions and set the default pattern. Switch to **Try sample**
+to test the draft. Return to the conditions to refine the match.
+
+**Sources** contains the Windows listener, notification access, app
+groups, the per-app interval and Hook sources.
 The first enabled match wins. The existing agent delivers the pulses. The mouse
 controls and hardware support in this fork build on
 [OpenLogi #1992](https://github.com/AprilNEA/OpenLogi/pull/1992) and
 [#1998](https://github.com/AprilNEA/OpenLogi/pull/1998).
 
-Use the menu in each row to select a [response pattern](CONFIGURATION.md#response-patterns).
+In **Responses**, use each row’s menu to select a [response pattern](CONFIGURATION.md#response-patterns).
 Choose **Off**, a built-in single or double pulse, or one of your saved
 patterns. **Test** plays that exact choice. **New pattern** in this menu
 saves and assigns a new response to this event on this mouse. Editing
 the rule's default changes the shared choice.
 
-Open **Pattern library** to preview the built-ins or use either as a
+Open **Patterns** to preview the built-ins or use either as a
 template. The library's **New pattern** button saves a reusable pattern
 without assigning it. Choose up to five effects and 1000 ms of pauses in
 total. **Try pattern** plays the current draft. **Cancel** discards it.
 Editing a saved pattern updates every binding that uses its ID.
 
-The built-in double pulse has a **Double-pulse gap** control in the library.
+Use the **Gap** control beside the built-in double pulse in **Patterns**.
 The default is 160 ms after the first acknowledgement. It applies to built-in
 double notifications, their tests and `--count 2`. Saved patterns use their
 own pauses. The agent releases the device transport during each pause.

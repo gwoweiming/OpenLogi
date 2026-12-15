@@ -4,7 +4,7 @@ use super::{
     SharedString, WINDOWS_FIELDS, Window, hint, input, typed,
 };
 use crate::ui::components::{control_button, control_input, localize_placeholder};
-use crate::ui::theme::{self, SelectableStyle as _, Typography as _};
+use crate::ui::theme::{SelectableStyle as _, Typography as _};
 use gpui::{
     AppContext as _, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div, px,
 };
@@ -13,6 +13,7 @@ use gpui_kit::component::{
     button::{ButtonGroup, ButtonVariants as _},
     h_flex,
     input::{Textarea, TextareaState},
+    menu::{DropdownMenu as _, PopupMenuItem},
     v_flex,
 };
 
@@ -87,7 +88,7 @@ struct Row {
     path: Entity<InputState>,
     op: Operator,
     value: Entity<InputState>,
-    expanded: Option<Entity<TextareaState>>,
+    lines: Option<Entity<TextareaState>>,
 }
 
 impl Row {
@@ -112,12 +113,12 @@ impl Row {
             path,
             op: clause.op,
             value,
-            expanded: None,
+            lines: None,
         }
     }
 
     fn operand(&self, cx: &App) -> String {
-        if let Some(area) = &self.expanded {
+        if let Some(area) = &self.lines {
             let text = area.read(cx).value();
             if matches!(self.op, Operator::Regex | Operator::NotRegex) {
                 return text.to_string();
@@ -152,12 +153,11 @@ impl Row {
         }
     }
 
-    fn expand(&mut self, window: &mut Window, cx: &mut Context<RuleForm>) {
+    fn toggle_lines(&mut self, window: &mut Window, cx: &mut Context<RuleForm>) {
         let text = self.operand(cx);
-        if self.expanded.take().is_some() {
+        if self.lines.take().is_some() {
             self.value.update(cx, |s, cx| {
                 s.set_value(text, window, cx);
-                s.focus(window, cx);
             });
         } else {
             let lines = if matches!(self.op, Operator::Regex | Operator::NotRegex) {
@@ -180,7 +180,7 @@ impl Row {
             })
             .detach();
             area.update(cx, |s, cx| s.focus(window, cx));
-            self.expanded = Some(area);
+            self.lines = Some(area);
         }
     }
 }
@@ -229,7 +229,7 @@ impl RuleForm {
         let row = Row::new(&clause, self.hook.then_some(&self.profile), window, cx);
         row.value.update(cx, |state, cx| state.focus(window, cx));
         self.draft_mut().rows.push(row);
-        self.change(Panel::None, cx);
+        self.change(Panel::Conditions, cx);
     }
 
     fn join_switch(&self, cx: &Context<Self>) -> gpui::AnyElement {
@@ -258,10 +258,8 @@ impl RuleForm {
         h_flex()
             .w_full()
             .gap_2()
-            .child(div().text_body().child(tr!("alerts.condition")))
             .child(self.join_switch(cx))
             .child(div().flex_1())
-            .child(self.panel_button("rule-presets", tr!("alerts.apply"), Panel::Presets, cx))
             .child(
                 control_button("rule-add-clause")
                     .debug_selector(|| "rule-add-clause".into())
@@ -273,137 +271,177 @@ impl RuleForm {
             .into_any_element()
     }
 
-    fn fields_panel(&self, index: usize, cx: &Context<Self>) -> gpui::AnyElement {
-        let mut fields = if self.hook {
-            self.profile.suggestions(self.preview.sample(cx).as_ref())
+    fn choices(&self, cx: &App) -> Vec<String> {
+        if self.hook {
+            let mut fields = self.profile.suggestions(self.preview.sample(cx).as_ref());
+            fields.push(String::new());
+            fields
         } else {
             WINDOWS_FIELDS.iter().map(|s| (*s).to_owned()).collect()
-        };
-        if self.hook {
-            fields.push(String::new());
         }
-        div()
-            .grid()
-            .grid_cols(3)
-            .w_full()
-            .gap_1()
-            .children(fields.into_iter().enumerate().map(|(position, field)| {
-                let active = self.draft().rows[index].field == field;
-                let id = if field.is_empty() {
-                    "custom".to_owned()
-                } else {
-                    field.clone()
-                };
-                control_button(format!("field-{index}-{position}"))
-                    .debug_selector(move || format!("field-{id}"))
-                    .w_full()
-                    .min_w_0()
-                    .outline()
-                    .accessibility_label(label(&field, self.hook.then_some(&self.profile)))
-                    .tooltip(if field.is_empty() {
-                        tr!("alerts.path_hint")
-                    } else {
-                        field.clone().into()
-                    })
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .child(label(&field, self.hook.then_some(&self.profile))),
-                    )
-                    .selected(active)
-                    .selected_segment(active, cx)
-                    .on_click(cx.listener(move |form, _, window, cx| {
-                        let sampled = form.hook
-                            && !field.is_empty()
-                            && field != form.profile.event_field
-                            && !form.profile.fields.contains(&field);
-                        let row = &mut form.draft_mut().rows[index];
-                        if sampled {
-                            row.field.clear();
-                            row.path
-                                .update(cx, |s, cx| s.set_value(field.clone(), window, cx));
-                        } else {
-                            row.field.clone_from(&field);
-                        }
-                        if field.is_empty() {
-                            row.path.update(cx, |s, cx| s.focus(window, cx));
-                        } else {
-                            form.form_focus(window, cx);
-                        }
-                        form.change(Panel::None, cx);
-                    }))
-            }))
-            .into_any_element()
     }
 
-    fn operators_panel(&self, index: usize, cx: &Context<Self>) -> gpui::AnyElement {
-        div()
-            .grid()
-            .grid_cols(4)
-            .w_full()
-            .gap_1()
-            .children(OPERATORS.iter().copied().map(|op| {
-                let active = self.draft().rows[index].op == op;
-                control_button(format!("operator-{op:?}"))
-                    .debug_selector(move || format!("operator-{op:?}"))
-                    .w_full()
-                    .min_w_0()
-                    .outline()
-                    .accessibility_label(op_label(op))
-                    .tooltip(op_label(op))
-                    .child(div().min_w_0().truncate().child(op_label(op)))
-                    .selected(active)
-                    .selected_segment(active, cx)
-                    .on_click(cx.listener(move |form, _, window, cx| {
-                        form.form_focus(window, cx);
-                        let row = &mut form.draft_mut().rows[index];
-                        if row.expanded.is_some() {
-                            row.expand(window, cx);
-                        }
-                        row.op = op;
-                        if op.needs_value() {
-                            row.value.update(cx, |s, cx| s.focus(window, cx));
-                        } else {
-                            form.form_focus(window, cx);
-                        }
-                        form.change(Panel::None, cx);
-                    }))
-            }))
-            .into_any_element()
+    fn select_field(
+        &mut self,
+        index: usize,
+        field: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sampled = self.hook
+            && !field.is_empty()
+            && field != self.profile.event_field
+            && !self.profile.fields.contains(&field);
+        let Some(row) = self.draft_mut().rows.get_mut(index) else {
+            return;
+        };
+        if sampled {
+            row.field.clear();
+            row.path.update(cx, |s, cx| s.set_value(field, window, cx));
+        } else {
+            row.field = field;
+        }
+        if row.field.is_empty() {
+            row.path.update(cx, |s, cx| s.focus(window, cx));
+        } else {
+            self.form_focus(window, cx);
+        }
+        self.change(Panel::Conditions, cx);
+    }
+
+    fn select_operator(
+        &mut self,
+        index: usize,
+        op: Operator,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.draft_mut().rows.get_mut(index) else {
+            return;
+        };
+        row.op = op;
+        if op.needs_value() {
+            row.value.update(cx, |s, cx| s.focus(window, cx));
+        } else {
+            self.form_focus(window, cx);
+        }
+        self.change(Panel::Conditions, cx);
+    }
+
+    fn selector_choices(
+        form: &gpui::WeakEntity<Self>,
+        index: usize,
+        is_field: bool,
+        mut menu: gpui_kit::component::menu::PopupMenu,
+        cx: &App,
+    ) -> gpui_kit::component::menu::PopupMenu {
+        let Some(view) = form.upgrade() else {
+            return menu;
+        };
+        let state = view.read(cx);
+        let Some(row) = state.draft().rows.get(index) else {
+            return menu;
+        };
+        menu = menu
+            .max_h(px(310.))
+            .min_w(px(158.))
+            .max_w(px(375.))
+            .scrollable(true);
+        if is_field {
+            for field in state.choices(cx) {
+                let target = form.clone();
+                let name = label(&field, state.hook.then_some(&state.profile));
+                let checked = if row.field.is_empty() {
+                    typed(&row.path, cx) == field
+                } else {
+                    row.field == field
+                };
+                menu = menu.item(PopupMenuItem::new(name).checked(checked).on_click(
+                    move |_, window, cx| {
+                        let target = target.clone();
+                        let field = field.clone();
+                        window.defer(cx, move |window, cx| {
+                            let _ = target.update(cx, |form, cx| {
+                                form.select_field(index, field, window, cx);
+                            });
+                        });
+                    },
+                ));
+            }
+        } else {
+            for &op in OPERATORS {
+                let target = form.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(op_label(op))
+                        .checked(row.op == op)
+                        .on_click(move |_, window, cx| {
+                            let target = target.clone();
+                            window.defer(cx, move |window, cx| {
+                                let _ = target.update(cx, |form, cx| {
+                                    form.select_operator(index, op, window, cx);
+                                });
+                            });
+                        }),
+                );
+            }
+        }
+        menu
     }
 
     fn selector(&self, index: usize, is_field: bool, cx: &Context<Self>) -> gpui::AnyElement {
         let row = &self.draft().rows[index];
-        let (name, panel, title) = if is_field {
+        let (name, title) = if is_field {
             (
                 "field",
-                Panel::Field(index),
                 label(&row.field, self.hook.then_some(&self.profile)),
             )
         } else {
-            ("op", Panel::Operator(index), op_label(row.op))
+            ("op", op_label(row.op))
         };
-        let active = self.panel == panel;
-        let tooltip = if is_field && self.hook && !row.field.is_empty() {
+        let tooltip = if is_field && row.field.is_empty() {
+            tr!("alerts.json_path")
+        } else if is_field && self.hook {
             SharedString::from(row.field.clone())
         } else {
             title.clone()
         };
-        control_button(format!("clause-{name}-{index}"))
+        let form = cx.weak_entity();
+        let custom = is_field && row.field.is_empty();
+        let button = control_button(format!("clause-{name}-{index}"))
             .debug_selector(move || format!("clause-{name}-{index}"))
             .outline()
-            .w(px(if is_field { 148. } else { 130. }))
             .flex_shrink_0()
-            .justify_between()
-            .icon(IconName::ChevronDown)
             .accessibility_label(title.clone())
-            .tooltip(tooltip)
-            .child(div().min_w_0().truncate().child(title))
-            .selected(active)
-            .selected_segment(active, cx)
-            .on_click(cx.listener(move |form, _, window, cx| form.toggle(panel, window, cx)))
-            .into_any_element()
+            .tooltip(tooltip);
+        let button = if custom {
+            button.icon(IconName::ChevronDown)
+        } else {
+            button
+                .w(px(if is_field { 148. } else { 130. }))
+                .justify_between()
+                .child(div().flex_1().min_w_0().truncate().child(title))
+                .child(IconName::ChevronDown)
+        };
+        let picker = button.dropdown_menu(move |menu, _, cx| {
+            Self::selector_choices(&form, index, is_field, menu, cx)
+        });
+        if custom {
+            h_flex()
+                .w(px(148.))
+                .flex_shrink_0()
+                .gap_1()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .debug_selector(move || format!("clause-path-{index}"))
+                        .child(control_input(&row.path)),
+                )
+                .child(picker)
+                .into_any_element()
+        } else {
+            picker.into_any_element()
+        }
     }
 
     fn operand(
@@ -422,47 +460,86 @@ impl RuleForm {
             tr!("alerts.terms_hint")
         };
         localize_placeholder(&row.value, placeholder, window, cx);
-        let mut cell = h_flex().flex_1().min_w_0().gap_1();
-        if row.expanded.is_some() {
-            cell = cell.child(div().flex_1().min_w_0().child(hint(
-                if regex {
-                    tr!("alerts.regex")
-                } else {
-                    tr!("alerts.lines")
-                },
-                cx,
-            )));
-        } else {
-            cell = cell.child(
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap_1()
+            .child(
                 div()
                     .min_w_0()
                     .flex_1()
                     .debug_selector(move || format!("clause-value-{index}"))
                     .child(control_input(&row.value)),
-            );
+            )
+            .child(
+                control_button(format!("edit-values-{index}"))
+                    .debug_selector(move || format!("edit-values-{index}"))
+                    .ghost()
+                    .icon(IconName::Ellipsis)
+                    .accessibility_label(tr!("alerts.expand"))
+                    .tooltip(tr!("alerts.expand"))
+                    .on_click(cx.listener(move |form, _, window, cx| {
+                        form.draft_mut().rows[index].toggle_lines(window, cx);
+                        form.change(Panel::Values(index), cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn finish_values(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Panel::Values(index) = self.panel
+            && let Some(row) = self.draft_mut().rows.get_mut(index)
+            && row.lines.is_some()
+        {
+            row.toggle_lines(window, cx);
         }
-        let edit = if row.expanded.is_some() {
-            tr!("alerts.collapse")
+    }
+
+    pub(super) fn edit_values(&self, index: usize, cx: &Context<Self>) -> gpui::AnyElement {
+        let row = &self.draft().rows[index];
+        let field = if row.field.is_empty() {
+            typed(&row.path, cx).into()
         } else {
-            tr!("alerts.expand")
+            label(&row.field, self.hook.then_some(&self.profile))
         };
-        cell.child(
-            control_button(format!("expand-{index}"))
-                .debug_selector(move || format!("expand-{index}"))
-                .ghost()
-                .accessibility_label(edit.clone())
-                .tooltip(edit.clone())
-                .label(if row.expanded.is_some() {
-                    edit
-                } else {
-                    SharedString::from("…")
-                })
-                .on_click(cx.listener(move |form, _, window, cx| {
-                    form.draft_mut().rows[index].expand(window, cx);
-                    form.change(Panel::None, cx);
-                })),
-        )
-        .into_any_element()
+        let hint_text = if matches!(row.op, Operator::Regex | Operator::NotRegex) {
+            tr!("alerts.regex_hint")
+        } else {
+            tr!("alerts.lines")
+        };
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_body()
+                            .child(format!("{field} · {}", op_label(row.op))),
+                    )
+                    .child(
+                        control_button("values-done")
+                            .debug_selector(|| "values-done".into())
+                            .ghost()
+                            .icon(IconName::ArrowLeft)
+                            .label(tr!("alerts.collapse"))
+                            .on_click(cx.listener(|form, _, window, cx| {
+                                form.show(Panel::Conditions, window, cx);
+                            })),
+                    ),
+            )
+            .children(row.lines.as_ref().map(|area| {
+                div()
+                    .w_full()
+                    .debug_selector(move || format!("clause-lines-{index}"))
+                    .child(Textarea::new(area).h(px(108.)))
+            }))
+            .child(hint(hint_text, cx))
+            .into_any_element()
     }
 
     fn condition_row(
@@ -472,6 +549,9 @@ impl RuleForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        if row.field.is_empty() {
+            localize_placeholder(&row.path, tr!("alerts.path_hint"), window, cx);
+        }
         let line = h_flex()
             .w_full()
             .gap_2()
@@ -488,41 +568,10 @@ impl RuleForm {
                     .on_click(cx.listener(move |form, _, window, cx| {
                         form.form_focus(window, cx);
                         form.draft_mut().rows.remove(index);
-                        form.change(Panel::None, cx);
+                        form.change(Panel::Conditions, cx);
                     })),
             );
-        let mut content = v_flex().w_full().gap_1().child(line);
-        if self.panel == Panel::Field(index) {
-            content = content.child(self.fields_panel(index, cx));
-        }
-        if self.panel == Panel::Operator(index) {
-            content = content.child(self.operators_panel(index, cx));
-        }
-        if row.field.is_empty() {
-            localize_placeholder(&row.path, tr!("alerts.path_hint"), window, cx);
-            content = content.child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .child(div().text_caption().child(tr!("alerts.json_path")))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .debug_selector(move || format!("clause-path-{index}"))
-                            .child(control_input(&row.path)),
-                    ),
-            );
-        }
-        if let Some(area) = &row.expanded {
-            content = content.child(
-                div()
-                    .w_full()
-                    .debug_selector(move || format!("clause-lines-{index}"))
-                    .child(Textarea::new(area).h(px(108.))),
-            );
-        }
-        content.into_any_element()
+        line.into_any_element()
     }
 
     pub(super) fn conditions(
@@ -530,20 +579,12 @@ impl RuleForm {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let pal = theme::palette(cx);
         let draft = self.draft();
         let mut section = v_flex()
             .debug_selector(|| "rule-filter".into())
             .w_full()
             .gap_2()
-            .border_t_1()
-            .border_b_1()
-            .border_color(pal.border)
-            .py_3()
             .child(self.conditions_header(cx));
-        if self.panel == Panel::Presets {
-            section = section.child(self.presets_panel(cx));
-        }
         for (index, row) in draft.rows.iter().enumerate() {
             section = section.child(self.condition_row(index, row, window, cx));
         }

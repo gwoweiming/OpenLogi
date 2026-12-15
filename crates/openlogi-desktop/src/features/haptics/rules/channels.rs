@@ -22,10 +22,11 @@ use gpui_kit::component::{
 };
 use openlogi_core::config::notification_haptics::{HOOK_PREFIX, SourceBook, hook_app, terms};
 
-pub(super) fn add_button() -> super::Button {
+pub(in crate::features::haptics) fn add_button() -> super::Button {
     control_button("add-hook-source")
         .debug_selector(|| "add-hook-source".into())
         .outline()
+        .icon(gpui_kit::component::IconName::Plus)
         .label(tr!("alerts.add_sender"))
         .on_click(|_, window, cx| open(None, window, cx))
 }
@@ -102,7 +103,11 @@ fn item(id: &str, settings: &Rules, cx: &App) -> gpui::AnyElement {
     let paired = !source.windows_app.is_empty();
     let note = if paired {
         let linked = app_name(&source.windows_app, book);
-        format!("{id} · {linked}")
+        if title.eq_ignore_ascii_case(id) {
+            linked.to_string()
+        } else {
+            format!("{id} · {linked}")
+        }
     } else if source.label.is_empty() {
         tr!("alerts.unpaired").to_string()
     } else {

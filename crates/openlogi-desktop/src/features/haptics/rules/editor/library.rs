@@ -51,7 +51,7 @@ impl RuleForm {
             cx,
         );
         *self.draft_mut() = draft;
-        self.change(Panel::None, cx);
+        self.change(Panel::Conditions, cx);
     }
 
     fn event_path(&self, cx: &App) -> Option<&str> {

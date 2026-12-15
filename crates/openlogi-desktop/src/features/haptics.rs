@@ -9,6 +9,8 @@
 //! its slider greys out, as SmartShift's do outside ratchet mode.
 
 #[cfg(target_os = "windows")]
+pub(crate) const EDIT_ICON: &str = "action-icons/pencil.svg";
+#[cfg(target_os = "windows")]
 mod notifications;
 #[cfg(target_os = "windows")]
 mod rules;
@@ -85,11 +87,7 @@ fn snap_to_quarter(intensity: HapticIntensity) -> HapticIntensity {
 pub struct HapticsPanel {
     intensity: Option<IntensitySlider>,
     #[cfg(target_os = "windows")]
-    groups_visible: bool,
-    #[cfg(target_os = "windows")]
-    patterns_visible: bool,
-    #[cfg(target_os = "windows")]
-    organizing: Option<DeviceKey>,
+    notification_page: Option<(DeviceKey, notifications::Page)>,
     #[cfg(target_os = "windows")]
     preview: Option<notifications::Preview>,
     #[cfg(target_os = "windows")]
@@ -110,11 +108,7 @@ impl HapticsPanel {
         Self {
             intensity: None,
             #[cfg(target_os = "windows")]
-            groups_visible: false,
-            #[cfg(target_os = "windows")]
-            patterns_visible: false,
-            #[cfg(target_os = "windows")]
-            organizing: None,
+            notification_page: None,
             #[cfg(target_os = "windows")]
             preview: None,
             #[cfg(target_os = "windows")]

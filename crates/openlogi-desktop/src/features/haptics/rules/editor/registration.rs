@@ -9,7 +9,12 @@ use crate::ui::theme::{self, Typography as _};
 use gpui::{
     ClipboardItem, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, div,
 };
-use gpui_kit::component::{button::ButtonVariants as _, h_flex, v_flex};
+use gpui_kit::component::{
+    button::ButtonVariants as _,
+    h_flex,
+    menu::{DropdownMenu as _, PopupMenuItem},
+    v_flex,
+};
 use openlogi_core::config::notification_haptics::{CODEX_HOOK, terms};
 use serde_json::Value;
 use std::io::Read as _;
@@ -141,6 +146,8 @@ impl RuleForm {
     }
 
     pub(super) fn hook_status(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        let view = cx.weak_entity();
+        let selected = typed(&self.hook_id, cx);
         h_flex()
             .w_full()
             .gap_2()
@@ -152,54 +159,46 @@ impl RuleForm {
                     .flex_1()
                     .child(control_input(&self.hook_id)),
             )
-            .child(self.panel_button(
-                "hook-sources",
-                tr!("alerts.source_list"),
-                Panel::HookSources,
-                cx,
-            ))
-            .child(self.panel_button("hook-help", tr!("alerts.hook_setup"), Panel::Hooks, cx))
-            .into_any_element()
-    }
-
-    pub(super) fn source_choices(cx: &Context<Self>) -> gpui::AnyElement {
-        let settings = current(cx);
-        let names = settings.hook_ids();
-        let choices = div()
-            .grid()
-            .grid_cols(3)
-            .gap_1()
-            .w_full()
-            .children(names.into_iter().map(|id| {
-                let label = &settings.sources.profile(id).label;
-                let id = id.to_owned();
-                let title = if label.is_empty() {
-                    id.clone()
-                } else {
-                    label.clone()
-                };
-                let debug = id.clone();
-                control_button(format!("hook-use-{id}"))
+            .child(
+                control_button("hook-sources")
+                    .debug_selector(|| "hook-sources".into())
                     .outline()
-                    .debug_selector(move || format!("hook-use-{debug}"))
-                    .w_full()
-                    .min_w_0()
-                    .accessibility_label(title.clone())
-                    .tooltip(title.clone())
-                    .child(div().min_w_0().truncate().child(title))
-                    .on_click(cx.listener(move |form, _, window, cx| {
-                        form.form_focus(window, cx);
-                        form.change_source(&id);
-                        form.hook_id
-                            .update(cx, |s, cx| s.set_value(id.clone(), window, cx));
-                        form.change(Panel::None, cx);
-                    }))
-            }));
-        v_flex()
-            .w_full()
-            .gap_1()
-            .child(hint(tr!("alerts.source_hint"), cx))
-            .child(choices)
+                    .label(tr!("alerts.source_list"))
+                    .tooltip(tr!("alerts.source_hint"))
+                    .child(gpui_kit::component::IconName::ChevronDown)
+                    .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |mut menu, _, cx| {
+                        let settings = current(cx);
+                        menu = menu.max_h(gpui::px(285.)).scrollable(true);
+                        for name in settings.hook_ids() {
+                            let label = &settings.sources.profile(name).label;
+                            let title = if label.is_empty() || label.eq_ignore_ascii_case(name) {
+                                name.to_owned()
+                            } else {
+                                format!("{label} · {name}")
+                            };
+                            let id = name.to_owned();
+                            let form = view.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(title)
+                                    .checked(name.eq_ignore_ascii_case(&selected))
+                                    .on_click(move |_, window, cx| {
+                                        let form = form.clone();
+                                        let selected = id.clone();
+                                        window.defer(cx, move |window, cx| {
+                                            let _ = form.update(cx, |form, cx| {
+                                                form.show(Panel::Conditions, window, cx);
+                                                form.change_source(&selected);
+                                                form.hook_id.update(cx, |s, cx| {
+                                                    s.set_value(selected, window, cx);
+                                                });
+                                            });
+                                        });
+                                    }),
+                            );
+                        }
+                        menu
+                    }),
+            )
             .into_any_element()
     }
 

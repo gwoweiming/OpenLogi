@@ -14,10 +14,12 @@ use crate::ui::components::{
 };
 use crate::ui::theme::{self, SelectableStyle as _, Typography as _};
 use clauses::Draft;
+use gpui::rems;
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     Render, Styled as _, Subscription, Task, div, px,
 };
+use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
     IconName, Selectable as _, WindowExt as _,
     button::{ButtonGroup, ButtonVariants as _},
@@ -102,12 +104,11 @@ impl Issue {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Panel {
-    None,
-    Field(usize),
-    Operator(usize),
+    Conditions,
+    Values(usize),
     Presets,
     SavePreset,
-    HookSources,
+    Sample,
     Hooks,
 }
 
@@ -162,16 +163,24 @@ impl RuleForm {
         );
         let book = current(cx).sources;
         let profile = book.hook(&draft.app).unwrap_or(&book.generic).clone();
-        cx.subscribe(&hook_id, |form, source, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                form.change_source(&typed(&source, cx));
-                if form.panel == Panel::Hooks {
-                    form.refresh_registration(cx);
+        cx.subscribe_in(
+            &hook_id,
+            window,
+            |form, source, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if matches!(form.panel, Panel::Values(_)) {
+                        form.finish_values(window, cx);
+                        form.panel = Panel::Conditions;
+                    }
+                    form.change_source(&typed(source, cx));
+                    if form.panel == Panel::Hooks {
+                        form.refresh_registration(cx);
+                    }
+                    form.issue = None;
+                    cx.notify();
                 }
-                form.issue = None;
-                cx.notify();
-            }
-        })
+            },
+        )
         .detach();
         let local = Draft::copy(
             &draft.filter,
@@ -224,7 +233,7 @@ impl RuleForm {
             profile,
             previous: std::collections::BTreeMap::new(),
             hook_draft,
-            panel: Panel::None,
+            panel: Panel::Conditions,
             preview: Preview::new(window, cx),
             preset_name: input("", window, cx),
             adapt_event: true,
@@ -241,8 +250,8 @@ impl RuleForm {
             self.previous
                 .insert(self.profile.adapter, std::mem::take(&mut self.hook_draft));
             self.hook_draft = self.previous.remove(&source.adapter).unwrap_or_default();
-            if !matches!(self.panel, Panel::HookSources | Panel::Hooks) {
-                self.panel = Panel::None;
+            if self.panel != Panel::Hooks {
+                self.panel = Panel::Conditions;
             }
         }
         self.profile.clone_from(source);
@@ -280,17 +289,6 @@ impl RuleForm {
         self.panel = panel;
         self.issue = None;
         cx.notify();
-    }
-
-    fn toggle(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
-        // Never leave focus on an input that is about to disappear.
-        self.form_focus(window, cx);
-        let next = if self.panel == panel {
-            Panel::None
-        } else {
-            panel
-        };
-        self.change(next, cx);
     }
 
     fn value(&self, cx: &App) -> NotificationRule {
@@ -494,15 +492,12 @@ impl RuleForm {
                         }
                     })),
             );
-        let mut field = v_flex().w_full().gap_1().child(row);
-        if self.entry == Entry::Choosing {
-            field = field.child(self.chooser(cx));
-        }
-        field.into_any_element()
+        row.into_any_element()
     }
 
     fn start_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.panel = Panel::None;
+        self.finish_values(window, cx);
+        self.panel = Panel::Conditions;
         self.entry = Entry::Choosing;
         self.issue = None;
         self.query.update(cx, |input, cx| {
@@ -550,17 +545,13 @@ impl RuleForm {
                         .selected_segment(self.hook == hook, cx)
                         .on_click(cx.listener(move |form, _, window, cx| {
                             if hook != form.hook {
-                                form.form_focus(window, cx);
+                                form.show(Panel::Conditions, window, cx);
                                 form.hook = hook;
                                 if form.entry == Entry::Choosing {
                                     form.entry = Entry::Selected;
                                 }
-                                form.preview.open = false;
                                 if hook && typed(&form.hook_id, cx).is_empty() {
-                                    form.change(Panel::HookSources, cx);
                                     form.hook_id.update(cx, |s, cx| s.focus(window, cx));
-                                } else {
-                                    form.change(Panel::None, cx);
                                 }
                             }
                         }))
@@ -596,49 +587,102 @@ impl RuleForm {
             .into_any_element()
     }
 
-    fn panel_button(
-        &self,
-        id: &'static str,
-        title: SharedString,
-        panel: Panel,
-        cx: &Context<Self>,
-    ) -> super::Button {
-        control_button(id)
-            .debug_selector(move || id.into())
-            .outline()
-            .label(title)
-            .selected(self.panel == panel)
-            .selected_segment(self.panel == panel, cx)
-            .on_click(cx.listener(move |form, _, window, cx| {
-                form.toggle(panel, window, cx);
-                if form.panel == Panel::Hooks {
-                    form.refresh_registration(cx);
-                }
-                if form.panel == Panel::SavePreset {
-                    form.preview.open = false;
-                    form.preset_name.update(cx, |s, cx| s.focus(window, cx));
-                }
-            }))
+    fn show(&mut self, next: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        // Move focus before replacing the visible inputs. The draft stays in this entity.
+        self.form_focus(window, cx);
+        self.finish_values(window, cx);
+        self.change(next, cx);
+        match next {
+            Panel::Sample => self.preview.focus(self.hook, window, cx),
+            Panel::Hooks => self.refresh_registration(cx),
+            Panel::SavePreset => self.preset_name.update(cx, |s, cx| s.focus(window, cx)),
+            _ => {}
+        }
     }
 
-    fn actions(&self, cx: &Context<Self>) -> gpui::AnyElement {
-        let preferences = current(cx);
-        let info = if !preferences.selected(&self.value(cx))
-            && (!self.hook || hook_app(&typed(&self.hook_id, cx)).is_some())
-        {
-            tr!("alerts.inactive")
-        } else if !self.hook && !preferences.windows {
-            tr!("alerts.system_off")
-        } else {
-            tr!("alerts.shared")
+    fn sections(&self, cx: &Context<Self>) -> gpui::AnyElement {
+        let mut sections = vec![
+            (
+                Panel::Conditions,
+                "rule-conditions",
+                tr!("alerts.condition"),
+            ),
+            (Panel::Presets, "rule-presets", tr!("alerts.apply")),
+            (Panel::Sample, "rule-sample", tr!("alerts.try")),
+        ];
+        if self.hook {
+            sections.push((Panel::Hooks, "hook-help", tr!("alerts.hook_setup")));
+        }
+        let active = match self.panel {
+            Panel::Values(_) => Panel::Conditions,
+            Panel::SavePreset => Panel::Presets,
+            other => other,
         };
-        h_flex()
+        let index = sections
+            .iter()
+            .position(|s| s.0 == active)
+            .unwrap_or_default();
+        let tabs = sections
+            .iter()
+            .map(|(_, id, label)| {
+                let id = *id;
+                Tab::new()
+                    .debug_selector(move || id.into())
+                    .label(label.clone())
+            })
+            .collect::<Vec<_>>();
+        let bar = TabBar::new("rule-pages")
+            .underline()
             .w_full()
-            .gap_2()
-            .child(self.sample_button(cx))
-            .child(self.panel_button("rule-store", tr!("alerts.store"), Panel::SavePreset, cx))
-            .child(div().flex_1().min_w_0().child(hint(info, cx)))
-            .into_any_element()
+            .selected_index(index)
+            .children(tabs)
+            .on_click(cx.listener(move |form, index: &usize, window, cx| {
+                if let Some((page, _, _)) = sections.get(*index) {
+                    form.show(*page, window, cx);
+                }
+            }));
+        if self.panel == Panel::Presets {
+            return bar
+                .suffix(
+                    control_button("rule-store")
+                        .debug_selector(|| "rule-store".into())
+                        .ghost()
+                        .label(tr!("alerts.store"))
+                        .on_click(cx.listener(|form, _, window, cx| {
+                            form.show(Panel::SavePreset, window, cx);
+                        })),
+                )
+                .into_any_element();
+        }
+        bar.into_any_element()
+    }
+
+    fn workspace(&self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        let body = v_flex().w_full().min_w_0().gap_3().min_h(rems(15.5));
+        if !self.hook && self.entry == Entry::Choosing {
+            return body.child(self.chooser(cx)).child(
+                h_flex().child(
+                    control_button("source-cancel")
+                        .ghost()
+                        .icon(IconName::ArrowLeft)
+                        .label(tr!("alerts.collapse"))
+                        .debug_selector(|| "source-cancel".into())
+                        .on_click(cx.listener(|form, _, window, cx| {
+                            form.entry = Entry::Selected;
+                            form.show(Panel::Conditions, window, cx);
+                        })),
+                ),
+            );
+        }
+        let panel = match self.panel {
+            Panel::Conditions => self.conditions(window, cx),
+            Panel::Values(index) => self.edit_values(index, cx),
+            Panel::Presets => self.presets_panel(cx),
+            Panel::SavePreset => self.store_panel(window, cx),
+            Panel::Sample => self.test_panel(window, cx),
+            Panel::Hooks => self.hook_help(cx),
+        };
+        body.child(self.sections(cx)).child(panel)
     }
 }
 
@@ -654,27 +698,23 @@ impl Render for RuleForm {
         };
         localize_placeholder(&self.label, name, window, cx);
         let pal = theme::palette(cx);
+        let preferences = current(cx);
+        let info = if !preferences.selected(&self.value(cx))
+            && (!self.hook || hook_app(&typed(&self.hook_id, cx)).is_some())
+        {
+            tr!("alerts.inactive")
+        } else if !self.hook && !preferences.windows {
+            tr!("alerts.system_off")
+        } else {
+            tr!("alerts.shared")
+        };
         let mut body = v_flex()
             .w_full()
             .gap_3()
             .debug_selector(|| "notification-rule-editor".into())
-            .child(self.sources_row(cx));
-        if self.hook && self.panel == Panel::HookSources {
-            body = body.child(Self::source_choices(cx));
-        }
-        if self.hook && self.panel == Panel::Hooks {
-            body = body.child(self.hook_help(cx));
-        }
-        body = body
+            .child(self.sources_row(cx))
             .child(self.identity(cx))
-            .child(self.conditions(window, cx))
-            .child(self.actions(cx));
-        if self.panel == Panel::SavePreset {
-            body = body.child(self.store_panel(window, cx));
-        }
-        if self.preview.open {
-            body = body.child(self.test_panel(window, cx));
-        }
+            .child(self.workspace(window, cx));
         if let Some(issue) = self.issue {
             body = body.child(
                 div()
@@ -683,6 +723,8 @@ impl Render for RuleForm {
                     .text_color(pal.text_danger)
                     .child(issue.message()),
             );
+        } else {
+            body = body.child(hint(info, cx));
         }
         body
     }

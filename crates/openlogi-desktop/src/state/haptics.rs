@@ -197,7 +197,9 @@ impl AppState {
 #[cfg(target_os = "windows")]
 mod notifications {
     use super::{AppState, DeviceKey, HapticsLoad, StateEvent, StateEvents};
-    use openlogi_core::config::notification_haptics::{Feedback, NotificationHaptics, PatternId};
+    use openlogi_core::config::notification_haptics::{
+        Feedback, NotificationHaptics, NotificationRule, PatternId, SavedPattern,
+    };
     use openlogi_ipc::HapticPattern;
     use tokio::sync::oneshot;
 
@@ -240,6 +242,36 @@ mod notifications {
             let rules = self.device_notifications(key)?;
             let pattern = HapticPattern::resolve(&rules, rules.feedback(alert))?;
             self.preview_pattern(key, pattern)
+        }
+
+        /// Creating and applying from a row is one edit and one reload.
+        /// Revalidate the device and effective rule after the dialog returns.
+        pub(crate) fn create_pattern_for_notification(
+            &mut self,
+            key: &DeviceKey,
+            expected: &NotificationRule,
+            pattern: SavedPattern,
+        ) -> StateEvents {
+            let Some(current) = self.device_notifications(key) else {
+                return StateEvents::none();
+            };
+            if current.rule(&expected.id) != Some(expected)
+                || self.next_notification_pattern_id() != Some(pattern.id)
+            {
+                return StateEvents::none();
+            }
+            let choice = Feedback::Pattern(pattern.id);
+            self.config.edit(|config| {
+                config
+                    .app_settings
+                    .notification_haptics
+                    .patterns
+                    .push(pattern);
+                config.set_notification_feedback(key.as_str(), &expected.id, choice);
+            });
+            self.persist_and_reload("notification pattern for device");
+            StateEvents::from(StateEvent::SettingsChanged)
+                .and(StateEvent::DeviceConfigChanged(key.clone()))
         }
 
         pub(crate) fn next_notification_pattern_id(&self) -> Option<PatternId> {

@@ -27,9 +27,6 @@ use openlogi_core::config::notification_haptics::{
 };
 
 pub(super) use editor::open_editor;
-pub(super) use interval::gap_button;
-
-pub(super) const MODES: [Feedback; 3] = [Feedback::Off, Feedback::Single, Feedback::Double];
 
 pub(super) fn mode_label(mode: Feedback) -> SharedString {
     match mode {

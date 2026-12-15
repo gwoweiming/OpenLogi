@@ -5,8 +5,8 @@ mod library;
 mod preview;
 mod registration;
 use super::{
-    Adapter, App, AppState, Feedback, HookSource, MODES, NotificationRule, SharedString,
-    SourceBook, Window, commit, current, mode_label, preset_title,
+    Adapter, App, AppState, Feedback, HookSource, NotificationRule, SharedString, SourceBook,
+    Window, commit, current, preset_title,
     sources::{self, Source},
 };
 use crate::ui::components::{
@@ -16,7 +16,7 @@ use crate::ui::theme::{self, SelectableStyle as _, Typography as _};
 use clauses::Draft;
 use gpui::{
     AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, Styled as _, Subscription, Task, div, px, rems,
+    Render, Styled as _, Subscription, Task, div, px,
 };
 use gpui_kit::component::{
     IconName, Selectable as _, WindowExt as _,
@@ -514,36 +514,20 @@ impl RuleForm {
 
     fn modes(&self, cx: &Context<Self>) -> gpui::AnyElement {
         let settings = current(cx);
-        if !settings.patterns.is_empty() {
-            let view = cx.weak_entity();
-            return super::patterns::picker(
-                "rule-pattern".into(),
-                self.feedback,
-                &settings,
-                move |mode, cx| {
-                    let _ = view.update(cx, |form, cx| {
-                        form.feedback = mode;
-                        form.issue = None;
-                        cx.notify();
-                    });
-                },
-            );
-        }
-        ButtonGroup::new("rule-default")
-            .outline()
-            .children(MODES.into_iter().map(|mode| {
-                control_button(format!("rule-mode-{mode:?}"))
-                    .debug_selector(move || format!("rule-mode-{mode:?}"))
-                    .min_w(rems(3.25))
-                    .label(mode_label(mode))
-                    .selected(self.feedback == mode)
-                    .selected_segment(self.feedback == mode, cx)
-                    .on_click(cx.listener(move |form, _, _, cx| {
-                        form.feedback = mode;
-                        cx.notify();
-                    }))
-            }))
-            .into_any_element()
+        let view = cx.weak_entity();
+        super::patterns::picker(
+            "rule-pattern".into(),
+            self.feedback,
+            &settings,
+            None,
+            move |mode, cx| {
+                let _ = view.update(cx, |form, cx| {
+                    form.feedback = mode;
+                    form.issue = None;
+                    cx.notify();
+                });
+            },
+        )
     }
     fn sources_row(&self, cx: &Context<Self>) -> gpui::AnyElement {
         let switch =

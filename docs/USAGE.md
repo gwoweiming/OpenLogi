@@ -167,27 +167,26 @@ controls and hardware support in this fork build on
 [OpenLogi #1992](https://github.com/AprilNEA/OpenLogi/pull/1992) and
 [#1998](https://github.com/AprilNEA/OpenLogi/pull/1998).
 
-Use **Double-pulse gap** beside the rule list to adjust the pause after
-the first acknowledgement. The default is 160 ms. This applies to double
-notifications, tests and `--count 2`. It leaves single pulses, ring feedback
-and the Windows per-app interval unchanged. The agent releases the device
-transport during the pause. A busy Actions Ring, concurrent notification
-or ambiguous device selection can prevent the notification. Check the
-JSON result before assuming both requests were acknowledged. A timeout
-can happen after a pulse has played, so avoid automatic retries.
+Use the menu in each row to select a [response pattern](CONFIGURATION.md#response-patterns).
+Choose **Off**, a built-in single or double pulse, or one of your saved
+patterns. **Test** plays that exact choice. **New pattern** in this menu
+saves and assigns a new response to this event on this mouse. Editing
+the rule's default changes the shared choice.
 
-Use **Custom patterns → New pattern** to name a sequence and choose an effect
-for each step. Only effects reported by the mouse are offered. The first
-effect plays immediately. Choose the pause before each later effect,
-up to five steps and 1000 ms of pauses in total. **Try pattern** uses the
-current intensity without saving the draft. **Cancel** discards the draft.
+Open **Pattern library** to preview the built-ins or use either as a
+template. The library's **New pattern** button saves a reusable pattern
+without assigning it. Choose up to five effects and 1000 ms of pauses in
+total. **Try pattern** plays the current draft. **Cancel** discards it.
+Editing a saved pattern updates every binding that uses its ID.
 
-After saving the first pattern, the three built-in choices and your patterns
-appear in the same menu. Use it in the list for this mouse or edit a rule's
-default to share the choice. Open **Patterns** to test, rename or edit a sequence.
-Each change applies to every binding that uses its ID. To delete a pattern,
-select an alternative on those bindings first. The **Double-pulse gap**
-control affects the built-in double pulse only.
+The built-in double pulse has a **Double-pulse gap** control in the library.
+The default is 160 ms after the first acknowledgement. It applies to built-in
+double notifications, their tests and `--count 2`. Saved patterns use their
+own pauses. The agent releases the device transport during each pause.
+A busy Actions Ring, a concurrent notification or ambiguous device selection
+can prevent playback. Check the JSON result before assuming both requests
+were acknowledged. A timeout can happen after a pulse has played, so avoid
+automatic retries.
 
 #### Any local app or script
 

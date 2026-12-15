@@ -419,24 +419,34 @@ from fallbacks too. Each mouse can override the default pattern
 and use **Test** with an online device, the haptic engine enabled and nonzero
 intensity. Removing a rule removes its per-mouse overrides.
 
-**Double-pulse gap** sets the pause after the first acknowledgement for all
-built-in double alerts and previews. The `double_gap_ms` value defaults to 160 and
-accepts integers between 1 and 1000. Very short gaps may feel like a single
-pulse. This is independent of the Windows per-app alert interval.
+#### Response patterns
 
-#### Custom patterns
+Each notification rule has one **response**. Use its menu to turn feedback
+off, select a built-in single or double pulse, or choose a saved pattern.
+The menu shows the current choice. **Test** plays the response for this mouse.
+The rule editor uses the same choices for its shared default. Conditions and
+priority are independent of the response.
 
-From **Haptics → Notification rules**, open **Custom patterns → New pattern**.
-Name the pattern and choose its effects. The editor reads the connected
-mouse's supported effects on demand. **Add step** starts with the configured
-double-pulse gap. Later changes to that setting leave saved steps intact.
-**Try pattern** plays the draft without writing config or hardware settings.
+To create a response for one event, select **New pattern** in that row.
+Saving adds it to the library and selects it for that rule on this mouse
+in one edit. Cancel leaves the library and rule unchanged.
 
-Select a saved pattern in a rule's editor for all mice or in the list for
-just this mouse. Hook and Windows sources share the library. Rename or edit
-a pattern under **Patterns** to update every reference. Deletion is available
-only after removing its references, including inactive rules and offline
-device overrides.
+Open **Pattern library** above the rules to preview available responses.
+Use **New pattern** here to save a sequence without assigning it. Both
+built-ins also offer **Use as template**. A copy starts with the current
+timing and has its own name and steps. Changing it leaves the original intact.
+The editor reads the connected mouse's supported effects on demand.
+**Try pattern** plays a draft without writing config or hardware settings.
+
+**Double-pulse gap**, next to the built-in double pulse in the library,
+sets the pause after the first acknowledgement. The `double_gap_ms` value
+defaults to 160 and accepts integers between 1 and 1000. Very short gaps may
+feel like a single pulse. **Add step** starts with this value. A later gap
+change leaves saved patterns and the Windows per-app alert interval intact.
+
+Windows and Hook events share the same library. Editing or renaming a saved
+pattern updates every reference. Before deleting it, remove references in
+shared rules and per-mouse overrides, including inactive rules and offline mice.
 
 The first effect is immediate. Each following pause begins after the
 previous acknowledgement. Allow one to five effects and at most 1000 ms of

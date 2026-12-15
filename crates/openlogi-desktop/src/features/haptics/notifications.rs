@@ -2,32 +2,29 @@
 //! and previews it without writing the device's haptic configuration.
 use super::HapticsPanel;
 use super::rules::patterns;
-use super::rules::{self, MODES, add_button, mode_label, open_editor, rule_label};
+use super::rules::{self, add_button, open_editor, rule_label};
 use crate::state::{AppState, DeviceKey};
 use crate::ui::components::{PanelCard, control_button};
-use crate::ui::theme::{self, SelectableStyle as _, Typography as _};
+use crate::ui::theme::{self, Typography as _};
 use gpui::{
     App, Context, InteractiveElement as _, IntoElement, ParentElement, Rems, SharedString, Styled,
     div, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::{
-    Disableable as _, IconName, Selectable as _, button::ButtonGroup, h_flex, v_flex,
-};
+use gpui_kit::component::{Disableable as _, IconName, h_flex, v_flex};
 use openlogi_core::config::notification_haptics::{
-    Feedback, NotificationHaptics, NotificationRule, PatternId,
+    Feedback, NotificationHaptics, NotificationRule,
 };
 use std::time::Duration;
 
 // Reserve the same action column throughout a preview, including while the
 // text changes from Test to Testing and Sent. Scale with the app's type size.
 const TEST_WIDTH: Rems = rems(5.75);
-const MODE_MIN_WIDTH: Rems = rems(3.25);
 
 #[derive(Clone, PartialEq, Eq)]
 enum PreviewTarget {
     Rule(String),
-    Library(PatternId),
+    Library(Feedback),
 }
 
 pub(super) struct Preview {
@@ -49,10 +46,10 @@ impl HapticsPanel {
         }
         let Some(rx) = AppState::try_read(cx).and_then(|s| match &alert {
             PreviewTarget::Rule(id) => s.preview_notification(&key, id),
-            PreviewTarget::Library(id) => {
+            PreviewTarget::Library(mode) => {
                 let pattern = openlogi_ipc::HapticPattern::resolve(
                     &s.app_settings().notification_haptics,
-                    Feedback::Pattern(*id),
+                    *mode,
                 )?;
                 s.preview_pattern(&key, pattern)
             }
@@ -101,7 +98,15 @@ impl HapticsPanel {
                 key,
                 defaults,
                 state,
-                |id| test_button(key, PreviewTarget::Library(id), preview, !ready || busy, cx),
+                |mode| {
+                    test_button(
+                        key,
+                        PreviewTarget::Library(mode),
+                        preview,
+                        !ready || busy,
+                        cx,
+                    )
+                },
                 cx,
             ));
         }
@@ -126,7 +131,7 @@ impl HapticsPanel {
             let current = effective.feedback;
             let default = rule.feedback;
             let name = row_label(key, title, rule, (current, default), defaults, pal);
-            let choices = mode_choices(key, id, current, defaults, cx);
+            let response = patterns::row_picker(key, effective, defaults);
             let test = test_button(
                 key,
                 PreviewTarget::Rule(id.to_owned()),
@@ -134,7 +139,7 @@ impl HapticsPanel {
                 !ready || busy || !defaults.enabled(current),
                 cx,
             );
-            body = body.child(pattern_row(name, choices, test));
+            body = body.child(pattern_row(name, response, test));
         }
         if previous.is_none() {
             body = body.child(
@@ -209,7 +214,6 @@ fn rule_list_header(
                         .text_color(pal.text_muted)
                         .child(hint),
                 )
-                .child(rules::gap_button(rules.double_gap_ms))
                 .child(patterns::button(
                     rules.patterns.len(),
                     expanded,
@@ -219,40 +223,6 @@ fn rule_list_header(
                     }),
                 )),
         )
-}
-
-fn mode_choices(
-    key: &DeviceKey,
-    id: &str,
-    current: Feedback,
-    defaults: &NotificationHaptics,
-    cx: &App,
-) -> gpui::AnyElement {
-    if !defaults.patterns.is_empty() {
-        let key = key.clone();
-        let id = id.to_owned();
-        return patterns::picker(
-            format!("notify-pattern-{id}"),
-            current,
-            defaults,
-            move |mode, cx| choose(&key, &id, mode, cx),
-        );
-    }
-    ButtonGroup::new(format!("notify-choice-{id}"))
-        .outline()
-        .children(MODES.into_iter().map(|mode| {
-            let key = key.clone();
-            let selector = format!("notify-{id}-{mode:?}");
-            let id = id.to_owned();
-            control_button(selector.clone())
-                .debug_selector(move || selector)
-                .min_w(MODE_MIN_WIDTH)
-                .label(mode_label(mode))
-                .selected(current == mode)
-                .selected_segment(current == mode, cx)
-                .on_click(move |_, _, cx| choose(&key, &id, mode, cx))
-        }))
-        .into_any_element()
 }
 
 fn notification_card(
@@ -355,7 +325,8 @@ fn test_button(
     let key = key.clone();
     let selector = match &id {
         PreviewTarget::Rule(name) => format!("notify-preview-{name}"),
-        PreviewTarget::Library(id) => format!("pattern-test-{id}"),
+        PreviewTarget::Library(Feedback::Pattern(id)) => format!("pattern-test-{id}"),
+        PreviewTarget::Library(mode) => format!("pattern-test-{mode:?}"),
     };
     let preview = preview.filter(|p| p.alert == id);
     control_button(selector.clone())
@@ -374,7 +345,7 @@ fn test_button(
 
 fn pattern_row(
     name: gpui::AnyElement,
-    choices: gpui::AnyElement,
+    response: gpui::AnyElement,
     test: gpui::AnyElement,
 ) -> gpui::Div {
     h_flex()
@@ -383,5 +354,5 @@ fn pattern_row(
         .justify_end()
         .gap_2()
         .child(name)
-        .child(h_flex().gap_3().flex_shrink_0().child(choices).child(test))
+        .child(h_flex().gap_2().flex_shrink_0().child(response).child(test))
 }

@@ -1,0 +1,24 @@
+id: gui-notification-response-owner
+language: rust
+severity: error
+message: Use haptics::rules::patterns::picker for the notification response choices.
+note: |
+  Both shared defaults and mouse overrides must offer the same built-in and
+  saved patterns. Keep the response menu available even with an empty library.
+files:
+  - crates/openlogi-desktop/src/features/haptics/**/*.rs
+ignores:
+  - crates/openlogi-desktop/src/features/haptics/rules/patterns.rs
+  - "**/tests.rs"
+  - "**/tests/**"
+rule:
+  any:
+    - pattern: $SETTINGS.patterns.is_empty()
+    - kind: array_expression
+      all:
+        - has:
+            pattern: Feedback::Single
+            stopBy: end
+        - has:
+            pattern: Feedback::Double
+            stopBy: end

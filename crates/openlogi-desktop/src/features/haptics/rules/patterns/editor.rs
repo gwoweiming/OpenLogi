@@ -2,8 +2,8 @@
 //! through the same guarded playback path as a matched notification.
 use super::super::editor::{input, typed};
 use super::{
-    App, AppState, DeviceKey, EffectId, SavedPattern, SharedString, Window, commit, current,
-    effect_label,
+    App, AppState, DeviceKey, EffectId, NotificationRule, SavedPattern, SharedString, Window,
+    commit, current, effect_label,
 };
 use crate::ui::components::{
     control_button, control_input, localize_placeholder, save_cancel_footer,
@@ -25,14 +25,15 @@ use openlogi_core::config::notification_haptics::{DoubleGap, NextPulse, PulseSeq
 use openlogi_ipc::HapticPattern;
 use std::time::Duration;
 
-pub(super) fn open(
-    key: DeviceKey,
-    original: Option<SavedPattern>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let editing = original.is_some();
-    let editor = cx.new(|cx| PatternForm::new(key, original, window, cx));
+pub(super) enum Target {
+    Library(Option<SavedPattern>),
+    Template(super::Feedback),
+    ForRule(Box<NotificationRule>),
+}
+
+pub(super) fn open(key: DeviceKey, target: Target, window: &mut Window, cx: &mut App) {
+    let editing = matches!(&target, Target::Library(Some(_)));
+    let editor = cx.new(|cx| PatternForm::new(key, target, window, cx));
     window.open_dialog(cx, move |dialog, _, _| {
         let draft = editor.clone();
         dialog
@@ -69,7 +70,7 @@ enum Effects {
 
 struct PatternForm {
     key: DeviceKey,
-    original: Option<SavedPattern>,
+    target: Target,
     name: Entity<InputState>,
     steps: Vec<Step>,
     effects: Effects,
@@ -92,19 +93,14 @@ impl PatternForm {
         field
     }
 
-    fn new(
-        key: DeviceKey,
-        original: Option<SavedPattern>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let name = Self::field(
-            original.as_ref().map_or("", |p| p.name.as_str()),
-            window,
-            cx,
-        );
+    fn new(key: DeviceKey, target: Target, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let original = match &target {
+            Target::Library(pattern) => pattern.as_ref(),
+            Target::ForRule(_) | Target::Template(_) => None,
+        };
+        let name = Self::field(original.map_or("", |p| p.name.as_str()), window, cx);
         let steps = original
-            .iter()
+            .into_iter()
             .flat_map(|p| p.sequence.steps())
             .map(|(ms, effect)| Step {
                 effect,
@@ -113,7 +109,7 @@ impl PatternForm {
             .collect();
         let mut form = Self {
             key,
-            original,
+            target,
             name,
             steps,
             effects: Effects::Reading,
@@ -209,7 +205,7 @@ impl PatternForm {
         }
         let sequence = self.sequence(cx)?;
         let latest = current(cx);
-        let id = if let Some(old) = &self.original {
+        let id = if let Target::Library(Some(old)) = &self.target {
             if latest.pattern(old.id) != Some(old) {
                 return Err(tr!("alerts.conflict"));
             }
@@ -227,13 +223,18 @@ impl PatternForm {
             return Err(tr!("alerts.pattern_unique"));
         }
         let saved = SavedPattern { id, name, sequence };
-        commit(cx, |settings| {
-            if let Some(existing) = settings.patterns.iter_mut().find(|p| p.id == id) {
-                existing.clone_from(&saved);
-            } else {
-                settings.patterns.push(saved.clone());
-            }
-        });
+        match &self.target {
+            Target::ForRule(rule) => AppState::apply(cx, |state| {
+                state.create_pattern_for_notification(&self.key, rule, saved.clone())
+            }),
+            Target::Library(_) | Target::Template(_) => commit(cx, |settings| {
+                if let Some(existing) = settings.patterns.iter_mut().find(|p| p.id == id) {
+                    existing.clone_from(&saved);
+                } else {
+                    settings.patterns.push(saved.clone());
+                }
+            }),
+        }
         if current(cx).pattern(id) != Some(&saved) {
             return Err(tr!("alerts.conflict"));
         }
@@ -440,6 +441,14 @@ impl Render for PatternForm {
                 steps = PulseSequence::MAX_STEPS,
                 ms = PulseSequence::MAX_PAUSE_MS
             )));
+        if let Target::ForRule(rule) = &self.target {
+            let title = super::super::rule_label(rule, &current(cx).sources);
+            body = body.child(
+                div()
+                    .debug_selector(|| "pattern-rule-hint".into())
+                    .child(caption(tr!("alerts.pattern_attach", rule = title))),
+            );
+        }
         match self.effects {
             Effects::Reading => body = body.child(caption(tr!("alerts.pattern_load"))),
             Effects::Unavailable => {
@@ -459,7 +468,14 @@ impl Render for PatternForm {
             }
             Effects::Ready(mask) => {
                 if self.steps.is_empty() {
-                    self.add(mask, window, cx);
+                    let count = match self.target {
+                        Target::Template(mode) => HapticPattern::resolve(&current(cx), mode)
+                            .map_or(1, |pattern| pattern.count()),
+                        _ => 1,
+                    };
+                    for _ in 0..count {
+                        self.add(mask, window, cx);
+                    }
                 }
                 body = body.children(
                     self.steps

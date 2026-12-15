@@ -441,13 +441,25 @@ fn notification_actions(
 #[cfg(target_os = "windows")]
 fn notification_columns(visual: &mut gpui::VisualTestContext) -> [gpui::Pixels; 3] {
     let rows = [
-        ("notify-hook_complete-Off", "notify-preview-hook_complete"),
-        ("notify-hook_question-Off", "notify-preview-hook_question"),
-        ("notify-hook_approval-Off", "notify-preview-hook_approval"),
-        ("notify-browser-Off", "notify-preview-browser"),
-        ("notify-wecom_direct-Off", "notify-preview-wecom_direct"),
-        ("notify-wecom_mention-Off", "notify-preview-wecom_mention"),
-        ("notify-wecom_all-Off", "notify-preview-wecom_all"),
+        (
+            "notify-pattern-hook_complete",
+            "notify-preview-hook_complete",
+        ),
+        (
+            "notify-pattern-hook_question",
+            "notify-preview-hook_question",
+        ),
+        (
+            "notify-pattern-hook_approval",
+            "notify-preview-hook_approval",
+        ),
+        ("notify-pattern-browser", "notify-preview-browser"),
+        ("notify-pattern-wecom_direct", "notify-preview-wecom_direct"),
+        (
+            "notify-pattern-wecom_mention",
+            "notify-preview-wecom_mention",
+        ),
+        ("notify-pattern-wecom_all", "notify-preview-wecom_all"),
     ];
     let columns = rows.map(|(mode, preview)| {
         let choice = visual
@@ -586,6 +598,8 @@ fn notification_gap_edits_only_the_pair_timing(cx: &mut gpui::TestAppContext) {
     };
     let mut before = settings(&mut ui);
     assert_eq!(before.double_gap_ms.into_inner(), 160);
+    assert!(ui.debug_bounds("notification-double-gap").is_none());
+    click_notification(&mut ui, "pattern-library");
     click_notification(&mut ui, "notification-double-gap");
     click_notification(&mut ui, "interval-value");
     ui.simulate_keystrokes("ctrl-a");
@@ -632,7 +646,11 @@ fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestA
     };
     let columns = notification_columns(&mut visual);
     assert_eq!(mode(&mut visual), Feedback::Single);
-    click(&mut visual, "notify-browser-Double");
+    select_response(
+        &mut visual,
+        "notify-pattern-browser",
+        "down down down enter",
+    );
     assert_eq!(mode(&mut visual), Feedback::Double);
     assert_eq!(notification_columns(&mut visual), columns);
     assert!(
@@ -659,7 +677,7 @@ fn notification_choices_and_previews_use_the_selected_mouse(cx: &mut gpui::TestA
     visual.run_until_parked();
     visual.update(|window, cx| window.draw(cx).clear(cx));
     assert_eq!(notification_columns(&mut visual), columns, "back to idle");
-    click(&mut visual, "notify-browser-Off");
+    select_response(&mut visual, "notify-pattern-browser", "down enter");
     assert_eq!(mode(&mut visual), Feedback::Off);
     notification_actions(&mut receiver);
     click(&mut visual, "notify-preview-browser");
@@ -710,6 +728,14 @@ fn notification_preview_respects_silence(cx: &mut gpui::TestAppContext) {
             .is_none()
     );
     assert!(notification_actions(&mut receiver).is_empty());
+}
+
+#[cfg(target_os = "windows")]
+fn select_response(visual: &mut gpui::VisualTestContext, id: &'static str, keys: &str) {
+    click_notification(visual, id);
+    visual.simulate_keystrokes(keys);
+    visual.run_until_parked();
+    visual.update(|window, cx| window.draw(cx).clear(cx));
 }
 
 #[cfg(target_os = "windows")]
@@ -771,7 +797,7 @@ fn notification_editor_adds_edits_and_tests_an_arbitrary_application(
     click_notification(&mut visual, "rule-app");
     visual.simulate_input("Build Monitor");
     enter_test_filters(&mut visual);
-    click_notification(&mut visual, "rule-mode-Double");
+    select_response(&mut visual, "rule-pattern", "down down down enter");
     assert_eq!(rules(&mut visual), before);
     assert!(notification_actions(&mut receiver).is_empty());
     click_notification(&mut visual, "dialog-save");
@@ -789,7 +815,7 @@ fn notification_editor_adds_edits_and_tests_an_arbitrary_application(
     assert_eq!(rule.feedback, Feedback::Double);
     assert_eq!(rule.id, "rule_1");
     assert_eq!(
-        visual.debug_bounds("notify-rule_1-Off").unwrap().left(),
+        visual.debug_bounds("notify-pattern-rule_1").unwrap().left(),
         columns[0]
     );
     assert_eq!(notification_columns(&mut visual), columns);
@@ -811,7 +837,7 @@ fn notification_editor_adds_edits_and_tests_an_arbitrary_application(
     assert_eq!(req.pattern, HapticPattern::Double);
     req.reply.send(true).unwrap();
     visual.run_until_parked();
-    click_notification(&mut visual, "notify-rule_1-Single");
+    select_response(&mut visual, "notify-pattern-rule_1", "down down enter");
     click_notification(&mut visual, "notify-edit-rule_1");
     click_notification(&mut visual, "rule-name");
     visual.simulate_input("Build failure");
@@ -829,7 +855,7 @@ fn notification_editor_adds_edits_and_tests_an_arbitrary_application(
     });
     assert_eq!(active.feedback(&rule.id), Feedback::Single);
     click_notification(&mut visual, "notify-edit-rule_1");
-    click_notification(&mut visual, "rule-mode-Off");
+    select_response(&mut visual, "rule-pattern", "down enter");
     click_notification(&mut visual, "dialog-cancel");
     assert_eq!(rules(&mut visual), edited);
     rust_i18n::set_locale("en");

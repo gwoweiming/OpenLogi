@@ -153,7 +153,7 @@ fn notification_pattern_editor_previews_saves_and_reuses_across_channels(cx: &mu
     panel.save_draft();
     let id = panel.settings().patterns[0].id;
     let choice = Feedback::Pattern(id);
-    panel.choose_last("notify-pattern-browser");
+    super::select_response(&mut panel.ui, "notify-pattern-browser", "up up enter");
     assert_eq!(panel.settings().feedback("browser"), choice);
     panel.click("notify-edit-hook_question");
     panel.choose_last("rule-pattern");
@@ -239,7 +239,7 @@ fn notification_pattern_editor_rejects_duplicates_caps_steps_and_respects_column
     assert!(panel.actions().is_empty());
     panel.click("dialog-cancel");
     assert_eq!(panel.settings(), saved);
-    panel.choose_last("notify-pattern-browser");
+    super::select_response(&mut panel.ui, "notify-pattern-browser", "up up enter");
     panel.ui.simulate_resize(size(px(410.), px(1480.)));
     panel.ui.update(|window, cx| {
         crate::ui::theme::apply_scale(window, openlogi_core::config::UiScale::ExtraLarge);
@@ -264,5 +264,229 @@ fn notification_pattern_editor_rejects_duplicates_caps_steps_and_respects_column
         let positions = (dropdown.left(), button.left(), button.right());
         assert_eq!(*columns.get_or_insert(positions), positions);
     }
+    rust_i18n::set_locale("en");
+}
+
+/// The user can reach the library from any row, including on first use.
+/// Creating from a row is an atomic library addition and mouse override.
+#[gpui::test]
+fn notification_response_picker_is_visible_without_a_library(cx: &mut TestAppContext) {
+    let _guard = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("zh-CN");
+    let mut panel = Panel::open(cx);
+    panel.click("pattern-library");
+    let initial = panel.settings();
+    assert!(initial.patterns.is_empty());
+    for id in [
+        "notify-pattern-hook_complete",
+        "notify-pattern-hook_question",
+        "notify-pattern-hook_approval",
+        "notify-pattern-browser",
+        "notify-pattern-wecom_direct",
+        "notify-pattern-wecom_mention",
+        "notify-pattern-wecom_all",
+    ] {
+        assert!(
+            panel.ui.debug_bounds(id).is_some(),
+            "missing first-use picker {id}"
+        );
+    }
+    assert!(
+        panel.ui.debug_bounds("notify-browser-Single").is_none(),
+        "built-ins belong in the same picker"
+    );
+    let columns = super::notification_columns(&mut panel.ui);
+    // Dismissing the menu and cancelling a new pattern are both inert.
+    panel.click("notify-pattern-browser");
+    panel.ui.simulate_keystrokes("escape");
+    panel.refresh();
+    assert!(panel.actions().is_empty());
+    panel.choose_last("notify-pattern-browser");
+    panel.answer(Some(MASK));
+    panel.fill("pattern-name", "Cancelled");
+    panel.click("dialog-cancel");
+    assert_eq!(panel.settings(), initial);
+    assert!(panel.actions().is_empty());
+
+    panel.choose_last("notify-pattern-wecom_mention");
+    panel.answer(Some(MASK));
+    panel.fill("pattern-name", "Team");
+    panel.click("pattern-add");
+    panel.fill("pattern-gap-1", "400");
+    panel.choose_last("pattern-effect-1");
+    panel.click("dialog-save");
+    let bound = panel.settings();
+    assert_eq!(bound.patterns.len(), 1);
+    let saved = &bound.patterns[0];
+    assert_eq!(saved.name, "Team");
+    assert_eq!(effects(&saved.sequence), [(0, 1), (400, 12)]);
+    let choice = Feedback::Pattern(saved.id);
+    assert_eq!(bound.feedback("wecom_mention"), choice);
+    assert_eq!(bound.feedback("hook_question"), Feedback::Double);
+    assert_eq!(
+        panel.ui.update(|_, cx| AppState::try_read(cx)
+            .unwrap()
+            .app_settings()
+            .notification_haptics
+            .rules
+            .clone()),
+        initial.rules
+    );
+    assert!(matches!(
+        panel.actions().as_slice(),
+        [Command::ReloadConfig(_)]
+    ));
+    assert_eq!(super::notification_columns(&mut panel.ui), columns);
+    assert_eq!(
+        panel.try_pattern("notify-preview-wecom_mention"),
+        saved.sequence
+    );
+
+    // A different rule can reuse the saved entry and switch back to a built-in.
+    super::select_response(&mut panel.ui, "notify-pattern-hook_question", "up up enter");
+    assert_eq!(panel.settings().feedback("hook_question"), choice);
+    super::select_response(
+        &mut panel.ui,
+        "notify-pattern-hook_question",
+        "down down down enter",
+    );
+    assert_eq!(panel.settings(), bound);
+    panel.click("notify-reset-wecom_mention");
+    assert_eq!(panel.settings().rules, initial.rules);
+    assert_eq!(panel.settings().patterns, bound.patterns);
+    rust_i18n::set_locale("en");
+}
+
+/// Several named patterns can coexist. Selecting a different entry must
+/// change the waveform sent by Test without changing any other row.
+#[gpui::test]
+fn notification_response_picker_distinguishes_two_saved_patterns(cx: &mut TestAppContext) {
+    let _guard = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("zh-CN");
+    let mut panel = Panel::open(cx);
+    let initial = panel.settings();
+    for (name, wave) in [("Soft", 27), ("Strong", 11)] {
+        panel.click("pattern-new");
+        panel.answer(Some(1 << wave));
+        panel.fill("pattern-name", name);
+        panel.click("dialog-save");
+        assert!(matches!(
+            panel.actions().as_slice(),
+            [Command::ReloadConfig(_)]
+        ));
+    }
+    let library = panel.settings();
+    assert_eq!(library.rules, initial.rules);
+    assert_eq!(library.patterns.len(), 2);
+    let before = super::notification_columns(&mut panel.ui);
+    for (keys, index, effect) in [("up up enter", 1, 11), ("up up up enter", 0, 27)] {
+        panel.click("notify-pattern-hook_complete");
+        panel.ui.simulate_keystrokes(keys);
+        panel.refresh();
+        let chosen = panel.settings();
+        assert_eq!(
+            chosen.feedback("hook_complete"),
+            Feedback::Pattern(library.patterns[index].id)
+        );
+        assert_eq!(chosen.feedback("browser"), initial.feedback("browser"));
+        assert_eq!(chosen.patterns, library.patterns);
+        assert!(matches!(
+            panel.actions().as_slice(),
+            [Command::ReloadConfig(_)]
+        ));
+        assert_eq!(
+            effects(&panel.try_pattern("notify-preview-hook_complete")),
+            [(0, effect)]
+        );
+        assert_eq!(super::notification_columns(&mut panel.ui), before);
+    }
+    super::select_response(
+        &mut panel.ui,
+        "notify-pattern-hook_complete",
+        "down down enter",
+    );
+    assert_eq!(panel.settings(), library);
+    rust_i18n::set_locale("en");
+}
+
+#[gpui::test]
+fn notification_response_picker_refuses_to_bind_a_stale_draft(cx: &mut TestAppContext) {
+    let _guard = LOCALE_LOCK.lock().unwrap();
+    let mut panel = Panel::open(cx);
+    panel.choose_last("notify-pattern-browser");
+    panel.answer(Some(MASK));
+    panel.fill("pattern-name", "Draft");
+    // A preference changed while the dialog was open.
+    panel.ui.update(|_, cx| {
+        AppState::apply(cx, |state| {
+            state.commit_device_notification(&panel.key, "browser", Feedback::Off)
+        });
+    });
+    panel.refresh();
+    let changed = panel.settings();
+    assert!(matches!(
+        panel.actions().as_slice(),
+        [Command::ReloadConfig(_)]
+    ));
+    panel.click("dialog-save");
+    assert!(panel.ui.debug_bounds("pattern-error").is_some());
+    assert_eq!(panel.settings(), changed);
+    assert!(panel.actions().is_empty());
+    panel.click("dialog-cancel");
+}
+
+#[gpui::test]
+fn notification_response_library_previews_builtins_and_copies_current_pair(
+    cx: &mut TestAppContext,
+) {
+    let _guard = LOCALE_LOCK.lock().unwrap();
+    rust_i18n::set_locale("zh-CN");
+    let mut panel = Panel::open(cx);
+    let before = panel.settings();
+    for (id, expected) in [
+        ("pattern-test-Single", HapticPattern::Single),
+        ("pattern-test-Double", HapticPattern::Double),
+    ] {
+        panel.click(id);
+        let mut commands = panel.actions();
+        assert_eq!(commands.len(), 1);
+        let Command::PreviewNotification(test) = commands.pop().unwrap() else {
+            panic!("built-in preview expected")
+        };
+        assert_eq!(test.pattern, expected);
+        test.reply.send(true).unwrap();
+        panel.refresh();
+    }
+    assert_eq!(panel.settings(), before);
+    panel.click("notification-double-gap");
+    panel.fill("interval-value", "135");
+    panel.click("dialog-save");
+    assert!(matches!(
+        panel.actions().as_slice(),
+        [Command::ReloadConfig(_)]
+    ));
+    panel.click("pattern-template-Double");
+    panel.answer(Some(MASK));
+    panel.fill("pattern-name", "My pair");
+    assert_eq!(
+        effects(&panel.try_pattern("pattern-preview")),
+        [(0, 1), (135, 1)]
+    );
+    panel.fill("pattern-gap-1", "275");
+    panel.click("dialog-save");
+    let after = panel.settings();
+    assert_eq!(after.double_gap_ms.into_inner(), 135);
+    assert_eq!(after.rules, before.rules);
+    assert_eq!(after.patterns.len(), 1);
+    assert_eq!(effects(&after.patterns[0].sequence), [(0, 1), (275, 1)]);
+    assert!(matches!(
+        panel.actions().as_slice(),
+        [Command::ReloadConfig(_)]
+    ));
+    panel.click("pattern-template-Single");
+    panel.answer(Some(MASK));
+    assert_eq!(effects(&panel.try_pattern("pattern-preview")), [(0, 1)]);
+    panel.click("dialog-cancel");
+    assert_eq!(panel.settings(), after);
     rust_i18n::set_locale("en");
 }

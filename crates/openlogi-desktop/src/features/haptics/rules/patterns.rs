@@ -1,11 +1,9 @@
-//! One shared library for Hook and Windows rules. The compact picker is
-//! only needed once there is a saved pattern. Built-in choices remain
-//! one click away in an uncustomized installation.
+//! One response picker and pattern library for Hook and Windows events.
 mod editor;
 
 use super::{
-    App, AppState, Feedback, MODES, Rules, SharedString, Window, commit, current, mode_label,
-    translated,
+    App, AppState, Feedback, NotificationRule, Rules, SharedString, Window, commit, current,
+    mode_label, translated,
 };
 use crate::state::DeviceKey;
 use crate::ui::components::control_button;
@@ -39,23 +37,37 @@ pub(in crate::features::haptics) fn label(mode: Feedback, settings: &Rules) -> S
     mode_label(mode)
 }
 
-/// Long user-defined names never resize adjacent preview buttons.
-pub(in crate::features::haptics) fn picker(
+/// One selection model for a rule default and a per-mouse override. Off
+/// skips the event. Both built-in and saved responses use the same binding.
+const BUILT_INS: [Feedback; 2] = [Feedback::Single, Feedback::Double];
+
+pub(super) fn picker(
     id: String,
     selected: Feedback,
     settings: &Rules,
+    target: Option<(&DeviceKey, &NotificationRule)>,
     choose: impl Fn(Feedback, &mut App) + Clone + 'static,
 ) -> gpui::AnyElement {
     let name = label(selected, settings);
+    let hint = if let Some((_, rule)) = target {
+        tr!(
+            "alerts.pattern_for_rule",
+            rule = super::rule_label(rule, &settings.sources),
+            mode = name.clone()
+        )
+    } else {
+        tr!("alerts.pattern_default", mode = name.clone())
+    };
+    let target = target.map(|(key, rule)| (key.clone(), rule.clone()));
     control_button(id.clone())
         .debug_selector(move || id)
         .outline()
-        .w(rems(10.25))
-        .tooltip(name.clone())
-        .accessibility_label(name.clone())
+        .w(rems(11.75))
+        .accessibility_label(hint.clone())
+        .tooltip(hint)
         .child(div().flex_1().min_w_0().truncate().child(name))
         .child(IconName::ChevronDown)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, _, cx| {
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
             let latest = current(cx);
             let entry = |mode| {
                 let choose = choose.clone();
@@ -63,17 +75,69 @@ pub(in crate::features::haptics) fn picker(
                     .checked(selected == mode)
                     .on_click(move |_, _, cx| choose(mode, cx))
             };
-            menu = menu.max_h(px(320.)).scrollable(true);
-            for mode in MODES {
+            let mut menu = menu
+                .min_w(px(188.))
+                .max_w(px(360.))
+                .max_h(px(340.))
+                .scrollable(true)
+                .item(entry(Feedback::Off))
+                .separator()
+                .label(tr!("alerts.pattern_builtin"));
+            for mode in BUILT_INS {
                 menu = menu.item(entry(mode));
             }
-            menu = menu.separator().label(tr!("alerts.pattern_fold"));
-            for pattern in &latest.patterns {
-                menu = menu.item(entry(Feedback::Pattern(pattern.id)));
+            if !latest.patterns.is_empty() {
+                menu = menu.separator().label(tr!("alerts.pattern_mine"));
+                for pattern in &latest.patterns {
+                    menu = menu.item(entry(Feedback::Pattern(pattern.id)));
+                }
+            }
+            if let Some((key, rule)) = &target {
+                menu = menu.separator().item(new_for_rule(key, rule));
             }
             menu
         })
         .into_any_element()
+}
+
+fn new_for_rule(key: &DeviceKey, rule: &NotificationRule) -> PopupMenuItem {
+    let key = key.clone();
+    let rule = rule.clone();
+    PopupMenuItem::new(tr!("alerts.pattern_new"))
+        .icon(IconName::Plus)
+        .on_click(move |_, window, cx| {
+            // Restore focus to the menu trigger before opening a dialog.
+            let device = key.clone();
+            let original = rule.clone();
+            window.defer(cx, move |window, cx| {
+                editor::open(
+                    device,
+                    editor::Target::ForRule(Box::new(original)),
+                    window,
+                    cx,
+                );
+            });
+        })
+}
+
+pub(in crate::features::haptics) fn row_picker(
+    key: &DeviceKey,
+    rule: &NotificationRule,
+    settings: &Rules,
+) -> gpui::AnyElement {
+    let device = key.clone();
+    let id = rule.id.clone();
+    picker(
+        format!("notify-pattern-{id}"),
+        rule.feedback,
+        settings,
+        Some((key, rule)),
+        move |mode, cx| {
+            AppState::apply(cx, |state| {
+                state.commit_device_notification(&device, &id, mode)
+            });
+        },
+    )
 }
 
 pub(in crate::features::haptics) fn button(
@@ -84,11 +148,10 @@ pub(in crate::features::haptics) fn button(
     control_button("pattern-library")
         .debug_selector(|| "pattern-library".into())
         .outline()
-        .label(if count == 0 {
-            tr!("alerts.pattern_fold")
-        } else {
-            tr!("alerts.pattern_library", count = count)
-        })
+        .label(tr!(
+            "alerts.pattern_library",
+            count = count + BUILT_INS.len()
+        ))
         .icon(if expanded {
             IconName::ChevronUp
         } else {
@@ -137,42 +200,104 @@ fn confirm_delete(target: SavedPattern, window: &mut Window, cx: &mut App) {
     });
 }
 
+fn library_header(key: &DeviceKey, cx: &App) -> gpui::Div {
+    let pal = theme::palette(cx);
+    let key_for_new = key.clone();
+    h_flex()
+        .w_full()
+        .gap_2()
+        .child(
+            div().flex_1().min_w_0().child(
+                div()
+                    .text_caption()
+                    .text_color(pal.text_muted)
+                    .child(tr!("alerts.pattern_library_hint")),
+            ),
+        )
+        .child(
+            control_button("pattern-new")
+                .debug_selector(|| "pattern-new".into())
+                .outline()
+                .icon(IconName::Plus)
+                .label(tr!("alerts.pattern_new"))
+                .on_click(move |_, window, cx| {
+                    editor::open(
+                        key_for_new.clone(),
+                        editor::Target::Library(None),
+                        window,
+                        cx,
+                    );
+                }),
+        )
+}
+
+fn builtin_row(
+    key: &DeviceKey,
+    mode: Feedback,
+    settings: &Rules,
+    test: gpui::AnyElement,
+    cx: &App,
+) -> gpui::Div {
+    let key = key.clone();
+    let title = label(mode, settings);
+    let source = tr!("alerts.pattern_copy_hint", name = title.clone());
+    let pal = theme::palette(cx);
+    h_flex()
+        .w_full()
+        .flex_wrap()
+        .justify_end()
+        .gap_2()
+        .child(
+            h_flex()
+                .flex_grow(1.)
+                .flex_basis(rems(7.))
+                .gap_2()
+                .child(div().text_body().child(title))
+                .child(
+                    div()
+                        .text_caption()
+                        .text_color(pal.text_muted)
+                        .child(tr!("alerts.pattern_builtin_tag")),
+                ),
+        )
+        .children(
+            (mode == Feedback::Double).then(|| super::interval::gap_button(settings.double_gap_ms)),
+        )
+        .child(
+            h_flex().gap_2().child(test).child(
+                control_button(format!("pattern-template-{mode:?}"))
+                    .debug_selector(move || format!("pattern-template-{mode:?}"))
+                    .outline()
+                    .label(tr!("alerts.pattern_copy"))
+                    .accessibility_label(source.clone())
+                    .tooltip(source)
+                    .on_click(move |_, window, cx| {
+                        editor::open(key.clone(), editor::Target::Template(mode), window, cx);
+                    }),
+            ),
+        )
+}
+
 pub(in crate::features::haptics) fn list(
     key: &DeviceKey,
     settings: &Rules,
     state: &AppState,
-    test: impl Fn(openlogi_core::config::notification_haptics::PatternId) -> gpui::AnyElement,
+    test: impl Fn(Feedback) -> gpui::AnyElement,
     cx: &App,
 ) -> impl IntoElement {
     let pal = theme::palette(cx);
     let caption = |text| div().text_caption().text_color(pal.text_muted).child(text);
-    let key_for_new = key.clone();
     v_flex()
         .w_full()
         .gap_3()
         .pb_3()
         .border_b_1()
         .border_color(pal.border)
-        .child(
-            h_flex()
-                .w_full()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(caption(tr!("alerts.pattern_library_hint"))),
-                )
-                .child(
-                    control_button("pattern-new")
-                        .debug_selector(|| "pattern-new".into())
-                        .outline()
-                        .icon(IconName::Plus)
-                        .label(tr!("alerts.pattern_new"))
-                        .on_click(move |_, window, cx| {
-                            editor::open(key_for_new.clone(), None, window, cx);
-                        }),
-                ),
+        .child(library_header(key, cx))
+        .children(
+            BUILT_INS
+                .into_iter()
+                .map(|mode| builtin_row(key, mode, settings, test(mode), cx)),
         )
         .children(settings.patterns.iter().map(|pattern| {
             let (rules, devices) = state.notification_pattern_usage(pattern.id);
@@ -217,14 +342,19 @@ pub(in crate::features::haptics) fn list(
                                 .child(sequence),
                         ),
                 )
-                .child(test(id))
+                .child(test(Feedback::Pattern(id)))
                 .child(
                     control_button(format!("pattern-edit-{id}"))
                         .debug_selector(move || format!("pattern-edit-{id}"))
                         .outline()
                         .label(tr!("alerts.edit"))
                         .on_click(move |_, window, cx| {
-                            editor::open(key.clone(), Some(saved.clone()), window, cx);
+                            editor::open(
+                                key.clone(),
+                                editor::Target::Library(Some(saved.clone())),
+                                window,
+                                cx,
+                            );
                         }),
                 )
                 .child(

@@ -199,7 +199,9 @@ fn notification_exact_app_precedes_its_group_and_duplicates_stay_in_the_editor(
         click(&mut visual, "rule-manual");
         click(&mut visual, "rule-app");
         visual.simulate_input(name);
-        click(&mut visual, "rule-mode-Double");
+        click(&mut visual, "rule-pattern");
+        visual.simulate_keystrokes("down down down enter");
+        redraw(&mut visual);
         click(&mut visual, "dialog-save");
         let settings = visual.update(|_, cx| current(cx));
         assert_eq!(settings.rules.len(), 2);
